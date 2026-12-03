@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Thu, 3 Dec 2026 12:49:08 -0500
+Subject: [PATCH] Listening Tree: Selection without the gear, no large playback
+ time
+
+The toolbar's Selection shows its start and end, without the gear that switched
+the second time to the length, and the large playback time to its right is
+gone.
+
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml b/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
+index 4da664a7fbf1da84f1629f1585263c6c06fcee55..3fd824ca25dfb7cbf5b1939b773d3004066aefd0 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
+@@ -85,12 +85,9 @@ Item {
+         readonly property int smallButtonSize: 28
+ 
+         readonly property real selectionZoom: 0.82
+-        readonly property real timeZoom: 1.5
+ 
+         readonly property int minimumContentWidth: Math.max(transportRow.implicitWidth, deviceRow.implicitWidth) + 2 * margin
+ 
+-        property bool selectionShowsLength: false
+-
+         function findItem(items, code) {
+             if (!items) {
+                 return null
+@@ -110,7 +107,6 @@ Item {
+         readonly property var rewindEndItem: findItem(toolbarModel.items, "action://playback/rewind-end")
+         readonly property var recordItem: findItem(toolbarModel.items, "action://record/start")
+         readonly property var loopItem: findItem(toolbarModel.items, "toggle-loop-region")
+-        readonly property var timeItem: findItem(toolbarModel.items, "playback-time")
+         readonly property var recordLevelItem: findItem(toolbarModel.items, "action://record/level")
+         readonly property var playbackLevelItem: findItem(toolbarModel.items, "action://playback/level")
+         readonly property var hostItem: findItem(toolbarModel.items, "lt-audio-host")
+@@ -471,33 +467,12 @@ Item {
+ 
+             VerticalSeparator {}
+ 
+-            // Selection: start, and end (or length)
+-            ColumnLayout {
++            // Selection: start and end
++            StyledTextLabel {
+                 Layout.alignment: Qt.AlignVCenter
+ 
+-                spacing: 2
+-
+-                StyledTextLabel {
+-                    text: qsTrc("projectscene", "Selection")
+-                    enabled: selectionModel.isEnabled
+-                }
+-
+-                FlatButton {
+-                    Layout.preferredWidth: prv.smallButtonSize - 4
+-                    Layout.preferredHeight: prv.smallButtonSize - 4
+-
+-                    icon: IconCode.SETTINGS_COG
+-                    transparent: true
+-                    toolTipTitle: prv.selectionShowsLength ? qsTrc("projectscene", "Show selection start and end")
+-                                                           : qsTrc("projectscene", "Show selection start and length")
+-
+-                    navigation.panel: root.navigationPanel
+-                    navigation.order: 20
+-
+-                    onClicked: {
+-                        prv.selectionShowsLength = !prv.selectionShowsLength
+-                    }
+-                }
++                text: qsTrc("projectscene", "Selection")
++                enabled: selectionModel.isEnabled
+             }
+ 
+             Item {
+@@ -540,76 +515,24 @@ Item {
+                     Timecode {
+                         id: selectionEnd
+ 
+-                        accessibleName: prv.selectionShowsLength ? qsTrc("projectscene", "Selection length")
+-                                                                 : qsTrc("projectscene", "Selection end")
++                        accessibleName: qsTrc("projectscene", "Selection end")
+ 
+-                        value: prv.selectionShowsLength ? selectionModel.endTime - selectionModel.startTime : selectionModel.endTime
+-                        mode: prv.selectionShowsLength ? TimecodeModeSelector.Duration : TimecodeModeSelector.TimePoint
++                        value: selectionModel.endTime
++                        mode: TimecodeModeSelector.TimePoint
+                         sampleRate: selectionModel.sampleRate
+                         tempo: selectionModel.tempo
+                         upperTimeSignature: selectionModel.upperTimeSignature
+                         lowerTimeSignature: selectionModel.lowerTimeSignature
+-                        currentFormat: prv.selectionShowsLength ? selectionModel.durationFormat : selectionModel.currentFormat
++                        currentFormat: selectionModel.currentFormat
+ 
+                         enabled: selectionModel.isEnabled
+ 
+                         onValueChangeRequested: function (newValue) {
+-                            if (prv.selectionShowsLength) {
+-                                selectionModel.endTime = selectionModel.startTime + newValue
+-                            } else {
+-                                selectionModel.endTime = newValue
+-                            }
++                            selectionModel.endTime = newValue
+                         }
+ 
+                         onCurrentFormatChanged: {
+-                            if (prv.selectionShowsLength) {
+-                                selectionModel.durationFormat = currentFormat
+-                            } else {
+-                                selectionModel.currentFormat = currentFormat
+-                            }
+-                        }
+-                    }
+-                }
+-            }
+-
+-            VerticalSeparator {}
+-
+-            // Playback position, large
+-            Item {
+-                id: timeDisplay
+-
+-                Layout.alignment: Qt.AlignVCenter
+-                Layout.preferredWidth: timecode.width * prv.timeZoom
+-                Layout.preferredHeight: timecode.height * prv.timeZoom
+-
+-                Timecode {
+-                    id: timecode
+-
+-                    scale: prv.timeZoom
+-                    transformOrigin: Item.TopLeft
+-
+-                    accessibleName: qsTrc("projectscene", "Playback position:")
+-                    appearance: Timecode.Appearance.Clock
+-
+-                    value: Boolean(prv.timeItem) ? prv.timeItem.currentValue : 0
+-                    mode: TimecodeModeSelector.TimePoint
+-                    sampleRate: Boolean(prv.timeItem) ? prv.timeItem.sampleRate : 0
+-                    tempo: Boolean(prv.timeItem) ? prv.timeItem.tempo : 0
+-                    upperTimeSignature: Boolean(prv.timeItem) ? prv.timeItem.upperTimeSignature : -1
+-                    lowerTimeSignature: Boolean(prv.timeItem) ? prv.timeItem.lowerTimeSignature : -1
+-                    currentFormat: Boolean(prv.timeItem) ? prv.timeItem.currentFormat : -1
+-
+-                    enabled: Boolean(prv.timeItem) && prv.timeItem.enabled
+-
+-                    onValueChangeRequested: function (newValue) {
+-                        if (prv.timeItem) {
+-                            prv.timeItem.currentValue = newValue
+-                        }
+-                    }
+-
+-                    onCurrentFormatChanged: {
+-                        if (prv.timeItem) {
+-                            prv.timeItem.currentFormat = currentFormat
++                            selectionModel.currentFormat = currentFormat
+                         }
+                     }
+                 }

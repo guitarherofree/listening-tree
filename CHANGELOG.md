@@ -10,6 +10,14 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-03
+
+**A line that follows the mouse, and a simpler toolbar and menu bar.**
+
+- **A line now follows the mouse over the waveform**, not just in the time ruler above it, so you can see exactly where a click will land before you click.
+- **Selection shows its start and end only.** The gear that switched the second time to the length is gone, and so is the large playback time to the right of the selection.
+- **The menu bar is now File, Edit, Select, View and Effect.** Record, Tracks, Generate, Analyze, Tools and Help are gone. Their commands keep their keyboard shortcuts: R still records, and ⌘⇧N still adds a mono track. To reach any of the others, give it a shortcut in **Preferences › Shortcuts**. **About** is still in the Listening Tree menu.
+
 ## [0.14.0] - 2026-11-20
 
 **Levels start at full.**

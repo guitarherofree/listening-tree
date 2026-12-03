@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Thu, 3 Dec 2026 12:49:51 -0500
+Subject: [PATCH] Listening Tree: no Record, Tracks, Generate, Analyze, Tools
+ or Help menu
+
+The menu bar has File, Edit, Select, View and Effect. The removed menus'
+commands keep their keyboard shortcuts. About moved to the Edit menu, where its
+role puts it in the macOS app menu as before. Menus that are not in the menu bar
+are no longer refilled when effects or extensions change.
+
+diff --git a/src/appshell/qml/Audacity/AppShell/appmenumodel.cpp b/src/appshell/qml/Audacity/AppShell/appmenumodel.cpp
+index 55ff532dee528389eb0c59f43b345335dc1ae104..07e342b7d635c6c65a93666dabea1b7fb00092e4 100644
+--- a/src/appshell/qml/Audacity/AppShell/appmenumodel.cpp
++++ b/src/appshell/qml/Audacity/AppShell/appmenumodel.cpp
+@@ -72,18 +72,15 @@ void AppMenuModel::load()
+     m_workspacesMenuModel->load();
+ #endif
+ 
++    //! Listening Tree: no Record, Tracks, Generate, Analyze, Tools or Help menu. Their commands
++    //! keep their keyboard shortcuts (Preferences › Shortcuts), and About moved to the Edit menu,
++    //! from where macOS shows it in the app menu.
+     MenuItemList items {
+         makeFileMenu(),
+         makeEditMenu(),
+         makeSelectMenu(),
+         makeViewMenu(),
+-        makeRecordMenu(),
+-        makeTracksMenu(),
+-        makeGenerateMenu(),
+-        makeEffectMenu(),
+-        makeAnalyzeMenu(),
+-        makeToolsMenu(),
+-        makeHelpMenu()
++        makeEffectMenu()
+     };
+ 
+     if (globalConfiguration()->devModeEnabled()) {
+@@ -158,11 +155,11 @@ void AppMenuModel::setupConnections()
+     });
+ 
+     extensionsProvider()->manifestListChanged().onNotify(this, [this]() {
+-        findMenu("menu-tools").setSubitems(makeToolItems());
++        refillMenu("menu-tools", [this]() { return makeToolItems(); });
+     });
+ 
+     extensionsProvider()->manifestChanged().onReceive(this, [this](const Manifest&) {
+-        findMenu("menu-tools").setSubitems(makeToolItems());
++        refillMenu("menu-tools", [this]() { return makeToolItems(); });
+     });
+ 
+     updateRenameItemsState();
+@@ -302,7 +299,9 @@ MenuItem* AppMenuModel::makeEditMenu()
+ #ifndef Q_OS_MAC
+         makeSeparator(),
+ #endif
+-        makeMenuItem("preference-dialog", MenuItemRole::PreferencesRole)
++        makeMenuItem("preference-dialog", MenuItemRole::PreferencesRole),
++        // Listening Tree: About used to be in the Help menu; with its role macOS puts it in the app menu
++        makeMenuItem("about-audacity", MenuItemRole::AboutRole)
+     };
+ 
+     return makeMenu(TranslatableString("appshell-menu-edit", "&Edit"), editItems, "menu-edit");
+@@ -980,12 +979,17 @@ MenuItemList AppMenuModel::makeAnalyzeItems()
+ 
+ void AppMenuModel::onEffectsChanged()
+ {
+-    MenuItem& effectsItem = findMenu("menu-effect");
+-    effectsItem.setSubitems(makeEffectsItems());
+-    MenuItem& generateItem = findMenu("menu-generate");
+-    generateItem.setSubitems(makeGeneratorItems());
+-    MenuItem& analyzeItem = findMenu("menu-analyze");
+-    analyzeItem.setSubitems(makeAnalyzeItems());
+-    MenuItem& toolsItem = findMenu("menu-tools");
+-    toolsItem.setSubitems(makeToolItems());
++    refillMenu("menu-effect", [this]() { return makeEffectsItems(); });
++    refillMenu("menu-generate", [this]() { return makeGeneratorItems(); });
++    refillMenu("menu-analyze", [this]() { return makeAnalyzeItems(); });
++    refillMenu("menu-tools", [this]() { return makeToolItems(); });
++}
++
++void AppMenuModel::refillMenu(const QString& menuId, const std::function<MenuItemList()>& makeItems)
++{
++    //! Listening Tree: some menus are not in the menu bar; don't build items for them
++    MenuItem& menuItem = findMenu(menuId);
++    if (menuItem.isValid()) {
++        menuItem.setSubitems(makeItems());
++    }
+ }
+diff --git a/src/appshell/qml/Audacity/AppShell/appmenumodel.h b/src/appshell/qml/Audacity/AppShell/appmenumodel.h
+index c0bc0b5d0b05f4804fb3724f203379614911964d..caa662835d1e440afa545047dc03ff38c3aa9684 100644
+--- a/src/appshell/qml/Audacity/AppShell/appmenumodel.h
++++ b/src/appshell/qml/Audacity/AppShell/appmenumodel.h
+@@ -22,6 +22,8 @@
+ #ifndef AU_APPSHELL_APPMENUMODEL_H
+ #define AU_APPSHELL_APPMENUMODEL_H
+ 
++#include <functional>
++
+ #include <QWindow>
+ #include <QtQml/qqmlregistration.h>
+ 
+@@ -88,6 +90,7 @@ public:
+ private:
+     void setupConnections();
+     void onEffectsChanged();
++    void refillMenu(const QString& menuId, const std::function<muse::uicomponents::MenuItemList()>& makeItems);
+ 
+     void onActionsStateChanges(const muse::actions::ActionCodeList& codes) override;
+ 

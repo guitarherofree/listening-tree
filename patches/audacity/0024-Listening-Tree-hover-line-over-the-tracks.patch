@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Thu, 3 Dec 2026 12:49:08 -0500
+Subject: [PATCH] Listening Tree: hover line over the tracks
+
+The line that follows the mouse in the time ruler carries on down through the
+tracks while the mouse is over the ruler or the tracks, so you can see where a
+click will land before clicking.
+
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+index 10777a476dfb25fb37ead6da4cf461c0b9a4f79e..f64a4aa7daad570ca9199ee540f90daa13ecbeb0 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+@@ -88,6 +88,12 @@ Rectangle {
+         id: mouseHelper
+     }
+ 
++    // Listening Tree: true while the mouse is anywhere over the time ruler or the tracks,
++    // including over clips (a HoverHandler sees the pointer through child items)
++    HoverHandler {
++        id: hoverCursorHandler
++    }
++
+     QtObject {
+         id: prv
+ 
+@@ -1243,6 +1249,22 @@ Rectangle {
+             width: timeline.context.selectionEndPosition - x
+         }
+ 
++        // Listening Tree: the line that follows the mouse in the time ruler carries on down
++        // through the tracks, so you can see where a click will land before clicking
++        Rectangle {
++            id: hoverCursorLine
++
++            anchors.top: tracksItemsViewArea.top
++            anchors.bottom: parent.bottom
++
++            x: lineCursor.x
++            width: 1
++
++            color: ui.theme.fontPrimaryColor
++
++            visible: hoverCursorHandler.hovered
++        }
++
+         PlaybackSeekLine {
+             anchors.top: tracksItemsViewArea.top
+             anchors.bottom: parent.bottom
