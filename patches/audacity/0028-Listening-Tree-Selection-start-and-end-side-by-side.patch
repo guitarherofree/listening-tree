@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Thu, 3 Dec 2026 13:24:07 -0500
+Subject: [PATCH] Listening Tree: Selection start and end side by side
+
+The two selection times sit next to each other at normal size, instead of one
+above the other at 82%.
+
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml b/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
+index 3fd824ca25dfb7cbf5b1939b773d3004066aefd0..ee189145250a5506c508027f67cdeb3f78647e8d 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/toolbars/ClassicToolBar.qml
+@@ -84,7 +84,6 @@ Item {
+         readonly property int transportButtonSize: 44
+         readonly property int smallButtonSize: 28
+ 
+-        readonly property real selectionZoom: 0.82
+ 
+         readonly property int minimumContentWidth: Math.max(transportRow.implicitWidth, deviceRow.implicitWidth) + 2 * margin
+ 
+@@ -475,65 +474,59 @@ Item {
+                 enabled: selectionModel.isEnabled
+             }
+ 
+-            Item {
++            // Start and end side by side, at normal size
++            Row {
+                 id: selectionTimes
+ 
+                 Layout.alignment: Qt.AlignVCenter
+-                Layout.preferredWidth: Math.max(selectionStart.width, selectionEnd.width) * prv.selectionZoom
+-                Layout.preferredHeight: (selectionStart.height + selectionEnd.height + 2) * prv.selectionZoom
+ 
+-                Column {
+-                    scale: prv.selectionZoom
+-                    transformOrigin: Item.TopLeft
++                spacing: prv.spacing
+ 
+-                    spacing: 2
++                Timecode {
++                    id: selectionStart
+ 
+-                    Timecode {
+-                        id: selectionStart
++                    accessibleName: qsTrc("projectscene", "Selection start")
+ 
+-                        accessibleName: qsTrc("projectscene", "Selection start")
++                    value: selectionModel.startTime
++                    mode: TimecodeModeSelector.TimePoint
++                    sampleRate: selectionModel.sampleRate
++                    tempo: selectionModel.tempo
++                    upperTimeSignature: selectionModel.upperTimeSignature
++                    lowerTimeSignature: selectionModel.lowerTimeSignature
++                    currentFormat: selectionModel.currentFormat
+ 
+-                        value: selectionModel.startTime
+-                        mode: TimecodeModeSelector.TimePoint
+-                        sampleRate: selectionModel.sampleRate
+-                        tempo: selectionModel.tempo
+-                        upperTimeSignature: selectionModel.upperTimeSignature
+-                        lowerTimeSignature: selectionModel.lowerTimeSignature
+-                        currentFormat: selectionModel.currentFormat
++                    enabled: selectionModel.isEnabled
+ 
+-                        enabled: selectionModel.isEnabled
+-
+-                        onValueChangeRequested: function (newValue) {
+-                            selectionModel.startTime = newValue
+-                        }
++                    onValueChangeRequested: function (newValue) {
++                        selectionModel.startTime = newValue
++                    }
+ 
+-                        onCurrentFormatChanged: {
+-                            selectionModel.currentFormat = currentFormat
+-                        }
++                    onCurrentFormatChanged: {
++                        selectionModel.currentFormat = currentFormat
+                     }
++                }
+ 
+-                    Timecode {
+-                        id: selectionEnd
++                Timecode {
++                    id: selectionEnd
+ 
+-                        accessibleName: qsTrc("projectscene", "Selection end")
++                    accessibleName: qsTrc("projectscene", "Selection end")
+ 
+-                        value: selectionModel.endTime
+-                        mode: TimecodeModeSelector.TimePoint
+-                        sampleRate: selectionModel.sampleRate
+-                        tempo: selectionModel.tempo
+-                        upperTimeSignature: selectionModel.upperTimeSignature
+-                        lowerTimeSignature: selectionModel.lowerTimeSignature
+-                        currentFormat: selectionModel.currentFormat
++                    value: selectionModel.endTime
++                    mode: TimecodeModeSelector.TimePoint
++                    sampleRate: selectionModel.sampleRate
++                    tempo: selectionModel.tempo
++                    upperTimeSignature: selectionModel.upperTimeSignature
++                    lowerTimeSignature: selectionModel.lowerTimeSignature
++                    currentFormat: selectionModel.currentFormat
+ 
+-                        enabled: selectionModel.isEnabled
++                    enabled: selectionModel.isEnabled
+ 
+-                        onValueChangeRequested: function (newValue) {
+-                            selectionModel.endTime = newValue
+-                        }
++                    onValueChangeRequested: function (newValue) {
++                        selectionModel.endTime = newValue
++                    }
+ 
+-                        onCurrentFormatChanged: {
+-                            selectionModel.currentFormat = currentFormat
+-                        }
++                    onCurrentFormatChanged: {
++                        selectionModel.currentFormat = currentFormat
+                     }
+                 }
+             }

@@ -10,6 +10,13 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-03
+
+**A toolbar that stays put.**
+
+- **The toolbar can no longer be moved.** The six-dot handle on its left is gone, and everything in the toolbar has shifted left to take its place.
+- **The Selection start and end now sit side by side** at normal size, instead of one above the other.
+
 ## [0.15.0] - 2026-12-03
 
 **A line that follows the mouse, and a simpler toolbar and menu bar.**

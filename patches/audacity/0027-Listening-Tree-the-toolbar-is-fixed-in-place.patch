@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Thu, 3 Dec 2026 13:24:06 -0500
+Subject: [PATCH] Listening Tree: the toolbar is fixed in place
+
+The playback toolbar is not floatable, so it has no grip (the six dots on its
+left) and can't be dragged, moved or undocked; its contents start at the left
+edge.
+
+diff --git a/src/appshell/qml/Audacity/AppShell/ProjectPage/ProjectPage.qml b/src/appshell/qml/Audacity/AppShell/ProjectPage/ProjectPage.qml
+index 5fdf72838c329282ba5cea2fca4f04bf8e158d83..d9718b577eb7f1937d317de18a43632082e647da 100644
+--- a/src/appshell/qml/Audacity/AppShell/ProjectPage/ProjectPage.qml
++++ b/src/appshell/qml/Audacity/AppShell/ProjectPage/ProjectPage.qml
+@@ -180,6 +180,9 @@ DockPage {
+             thickness: 164 /* ClassicToolBar: 34 + 34 + 48 + 28 px rows, 4 px gaps and margins */
+             resizable: true
+ 
++            // Listening Tree: fixed in place. No grip to drag it by, so it can't be moved or undocked
++            floatable: false
++
+             // Listening Tree: Audacity 3 style toolbar (meters, large transport buttons,
+             // selection, large time, devices) in place of PlaybackToolBar
+             ClassicToolBar {
