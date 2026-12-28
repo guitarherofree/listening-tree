@@ -10,6 +10,14 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-28
+
+**Highlights, a new-window key, and easier track resizing.**
+
+- **N opens a new window** with a new, empty project. ⌘N still works too.
+- **Drag a track's bottom edge to resize it.** Move the mouse to the bottom edge of a track until a line appears, then drag it up to make the track shorter. The empty space below grows as you drag.
+- **Highlights.** Select part of a track and press **M**. Pink, yellow and orange squares appear next to the mouse; click one to color that section. Highlights are saved with the project and can be undone with Z / ⌘Z. Each highlight has a small tab at its top left. Click the tab to change the highlight's color, or click ✕ to remove it.
+
 ## [0.17.0] - 2026-12-27
 
 **No device notices.**

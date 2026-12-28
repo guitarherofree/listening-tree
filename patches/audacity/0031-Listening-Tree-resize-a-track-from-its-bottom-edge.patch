@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 15:27:37 -0500
+Subject: [PATCH] Listening Tree: resize a track from its bottom edge
+
+The grab zone at the bottom of each track is 8 px tall instead of 4, shows a
+line while the mouse is on it or dragging, and follows the mouse from where it
+was pressed. Dragging it up makes the track shorter, and the space below grows.
+
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index 951364cb79578afbcbc5f72642e1b2200d95e459..b22910003dd75d3be6fb94078798a649e13bcfaf 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -171,24 +171,35 @@ Item {
+         opacity: 0.05
+     }
+ 
++    // Listening Tree: drag the track's bottom edge to make it shorter or taller. The grab zone is
++    // 8 px tall and shows a line while the mouse is on it or dragging; the space below the last
++    // track grows as it gets shorter.
+     MouseArea {
+         id: dragArea
+ 
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+-        height: 4
+-        z: sep.z + 1
++        height: 8
++        z: 5
+ 
++        hoverEnabled: true
+         cursorShape: Qt.SizeVerCursor
+ 
+         visible: !root.selectionInProgress && !root.selectionEditInProgress && !root.verticalSelectionEditInProgress
+ 
+-        onPressed: {
++        property real pressY: 0
++
++        onPressed: function (mouse) {
++            pressY = mouse.y
+             root.interactionStarted()
+         }
+ 
+         onPositionChanged: function (mouse) {
++            if (!pressed) {
++                return
++            }
++
+             const resizeVerticalMargin = 10
+             mouse.accepted = true
+ 
+@@ -196,10 +207,12 @@ Item {
+ 
+             const maxPosition = container.height - resizeVerticalMargin - height
+             const minPosition = resizeVerticalMargin
+-            const newPosition = Math.max(Math.min(currentY + mouse.y, maxPosition), minPosition)
++            const newPosition = Math.max(Math.min(currentY + mouse.y - pressY, maxPosition), minPosition)
+ 
+             const delta = newPosition - currentY
+-            trackViewState.changeTrackHeight(delta)
++            if (delta !== 0) {
++                trackViewState.changeTrackHeight(delta)
++            }
+         }
+ 
+         onReleased: {
+@@ -207,6 +220,17 @@ Item {
+         }
+     }
+ 
++    Rectangle {
++        anchors.left: parent.left
++        anchors.right: parent.right
++        anchors.bottom: parent.bottom
++        height: 2
++        z: dragArea.z
++
++        color: ui.theme.accentColor
++        visible: dragArea.visible && (dragArea.containsMouse || dragArea.pressed)
++    }
++
+     Rectangle {
+         id: trackFocusState
+ 
