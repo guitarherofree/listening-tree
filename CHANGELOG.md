@@ -10,6 +10,15 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
+**Overdubs, merging, notes on highlights, and track heights that stay.**
+
+- **A track height you set stays.** After you drag a track's bottom edge, new tracks get that height too, including in new windows and after restarting, until you drag one again.
+- **Notes on highlights.** Click a highlight's tab and type a note in the field under the colors, then press Return. The note shows when you move the mouse over the highlight, and the tab shows ✎ instead of ▾.
+- **Hold R for 3 seconds to overdub.** It records on a new track from the playhead while the other tracks play. A quick press of R records as before; it starts when you let go of the key.
+- **Merge tracks.** Select the tracks you want to combine (Shift-click a clip on each), right-click one of them and choose **Merge selected tracks**. They're mixed together into one track, highlights included. Z / ⌘Z undoes it.
+
 ## [0.18.0] - 2026-12-28
 
 **Highlights, a new-window key, and easier track resizing.**

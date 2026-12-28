@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 18:37:01 -0500
+Subject: [PATCH] Listening Tree: merge selected tracks (right-click)
+
+The track area's right-click menus (on a clip, on several clips, on a selection
+and on empty space) end with "Merge selected tracks". It mixes the selected
+audio tracks, and the tracks of selected clips, into one track in place of the
+first, keeping that track's height and all their highlights, as one undo step.
+With fewer than two tracks selected it says how to select them.
+
+diff --git a/src/projectscene/CMakeLists.txt b/src/projectscene/CMakeLists.txt
+index d7c30c4731cadb77326024c02a53111b6628c80a..031a76c7e3a40f23bddbabd9f76d9ffee2a27eec 100644
+--- a/src/projectscene/CMakeLists.txt
++++ b/src/projectscene/CMakeLists.txt
+@@ -41,6 +41,8 @@ set(MODULE_SRC
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackheightattachment.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackheightattachment.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackhighlightsattachment.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/trackmergecontroller.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/trackmergecontroller.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackhighlightsattachment.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackrulertypeattachment.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackrulertypeattachment.h
+diff --git a/src/projectscene/internal/projectsceneuiactions.cpp b/src/projectscene/internal/projectsceneuiactions.cpp
+index c0b34c8a50abf5e0d754d3f8e69897ed9f98579f..c72f7abe4ceb8bfb9debe948e2a22b1ea9f1476c 100644
+--- a/src/projectscene/internal/projectsceneuiactions.cpp
++++ b/src/projectscene/internal/projectsceneuiactions.cpp
+@@ -160,6 +160,14 @@ static UiActionList STATIC_ACTIONS = {
+              //: Action description: shown as a tooltip; can be a full sentence
+              TranslatableString("action_description", "Choose the device to play through")
+              ),
++    UiAction("lt-merge-tracks",
++             au::context::UiCtxProjectOpened,
++             au::context::CTX_ANY,
++             //: Action title: shown as a menu item or a button label; keep it short
++             TranslatableString("action", "Merge selected tracks"),
++             //: Action description: shown as a tooltip; can be a full sentence
++             TranslatableString("action_description", "Mix the selected tracks together into one track")
++             ),
+     UiAction("lt-highlight",
+              au::context::UiCtxProjectOpened,
+              au::context::CTX_ANY,
+diff --git a/src/projectscene/internal/trackmergecontroller.cpp b/src/projectscene/internal/trackmergecontroller.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7473f27ba40c2ed84640ba41668e001204a68ff
+--- /dev/null
++++ b/src/projectscene/internal/trackmergecontroller.cpp
+@@ -0,0 +1,170 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "trackmergecontroller.h"
++
++#include <algorithm>
++#include <set>
++#include <vector>
++
++#include "framework/global/log.h"
++#include "framework/global/translation.h"
++
++#include "au3wrap/au3types.h"
++#include "au3wrap/internal/domaccessor.h"
++#include "au3wrap/internal/domconverter.h"
++
++#include "au3-effects/MixAndRender.h"
++#include "au3-track/Track.h"
++#include "au3-wave-track/WaveTrack.h"
++
++#include "projectscene/iprojectviewstate.h"
++
++#include "au3/trackhighlightsattachment.h"
++
++using namespace au::projectscene;
++
++static const muse::actions::ActionCode MERGE_TRACKS_ACTION("lt-merge-tracks");
++
++void TrackMergeController::init()
++{
++    dispatcher()->reg(this, MERGE_TRACKS_ACTION, this, &TrackMergeController::mergeSelectedTracks);
++}
++
++void TrackMergeController::mergeSelectedTracks()
++{
++    const project::IAudacityProjectPtr project = globalContext()->currentProject();
++    const trackedit::ITrackeditProjectPtr trackeditProject = globalContext()->currentTrackeditProject();
++    if (!project || !trackeditProject) {
++        return;
++    }
++
++    const std::string title = muse::trc("projectscene", "Merge tracks");
++
++    if (const context::IPlaybackStatePtr playbackState = globalContext()->playbackState()) {
++        if (playbackState->isBusy()) {
++            interactive()->info(title, muse::trc("projectscene", "Stop playing or recording first, then merge the tracks."));
++            return;
++        }
++    }
++
++    // The selected tracks, and the tracks of selected clips
++    std::set<trackedit::TrackId> wanted;
++    for (const trackedit::TrackId trackId : selectionController()->selectedTracks()) {
++        wanted.insert(trackId);
++    }
++    for (const trackedit::ClipKey& clipKey : selectionController()->selectedClips()) {
++        wanted.insert(clipKey.trackId);
++    }
++
++    auto* au3Project = reinterpret_cast<au3::Au3Project*>(project->au3ProjectPtr());
++    if (!au3Project) {
++        return;
++    }
++
++    au3::Au3TrackList& tracks = au3::Au3TrackList::Get(*au3Project);
++
++    // In track order
++    std::vector<au3::Au3WaveTrack*> waveTracks;
++    for (au3::Au3WaveTrack* track : tracks.Any<au3::Au3WaveTrack>()) {
++        const trackedit::TrackId trackId = track->GetId();
++        if (wanted.count(trackId) > 0) {
++            waveTracks.push_back(track);
++        }
++    }
++
++    if (waveTracks.size() < 2) {
++        interactive()->info(title, muse::trc("projectscene",
++                                             "Select two or more tracks to merge: Shift-click a clip on each, then right-click one of them."));
++        return;
++    }
++
++    const std::set<const au3::Au3WaveTrack*> chosen(waveTracks.begin(), waveTracks.end());
++
++    double rate = 0.0;
++    sampleFormat format = waveTracks.front()->GetSampleFormat();
++    for (const au3::Au3WaveTrack* track : waveTracks) {
++        rate = std::max(rate, track->GetRate());
++        format = std::max(format, track->GetSampleFormat());
++    }
++
++    const auto mix = MixAndRender(
++        tracks.Any<const au3::Au3WaveTrack>() + [&chosen](const au3::Au3WaveTrack* track) { return chosen.count(track) > 0; },
++        Mixer::WarpOptions { tracks.GetOwner() },
++        waveTracks.front()->GetName(),
++        &WaveTrackFactory::Get(*au3Project),
++        rate,
++        format,
++        0.0, 0.0);
++
++    if (!mix) {
++        LOGW() << "Failed to mix the selected tracks";
++        interactive()->error(title, muse::trc("projectscene", "The tracks couldn't be merged."));
++        return;
++    }
++
++    // Everything needed from the old tracks, before they go
++    const trackedit::TrackId firstTrackId = waveTracks.front()->GetId();
++
++    const projectscene::IProjectViewStatePtr viewState = project->viewState();
++    const int height = viewState ? viewState->trackHeight(firstTrackId).val : 0;
++
++    int firstPosition = 0;
++    const trackedit::TrackIdList trackIds = trackeditProject->trackIdList();
++    const auto firstIt = std::find(trackIds.begin(), trackIds.end(), firstTrackId);
++    if (firstIt != trackIds.end()) {
++        firstPosition = static_cast<int>(std::distance(trackIds.begin(), firstIt));
++    }
++
++    std::vector<au3::TrackHighlight> highlights;
++    std::vector<trackedit::Track> oldTracks;
++    std::vector<std::vector<trackedit::Clip> > oldClips;
++    for (au3::Au3WaveTrack* track : waveTracks) {
++        const std::vector<au3::TrackHighlight>& trackHighlights = au3::TrackHighlightsAttachment::Get(track).highlights();
++        highlights.insert(highlights.end(), trackHighlights.begin(), trackHighlights.end());
++
++        oldTracks.push_back(au3::DomConverter::track(track));
++
++        std::vector<trackedit::Clip> clips;
++        for (const trackedit::Clip& clip : trackeditProject->clipList(track->GetId())) {
++            clips.push_back(clip);
++        }
++        oldClips.push_back(clips);
++    }
++
++    std::sort(highlights.begin(), highlights.end(), [](const au3::TrackHighlight& a, const au3::TrackHighlight& b) {
++        return a.start < b.start;
++    });
++
++    // The mixed track goes where the first one was
++    tracks.Append(mix, true);
++    const trackedit::TrackId mixId = mix->GetId();
++
++    au3::TrackHighlightsAttachment::Get(mix.get()).setHighlights(highlights);
++
++    trackeditProject->notifyAboutTrackAdded(au3::DomConverter::track(mix.get()));
++    for (const trackedit::Clip& clip : trackeditProject->clipList(mixId)) {
++        trackeditProject->notifyAboutClipAdded(clip);
++    }
++
++    tracksInteraction()->moveTracksTo({ mixId }, firstPosition);
++
++    for (au3::Au3WaveTrack* track : waveTracks) {
++        tracks.Remove(*track);
++    }
++
++    if (viewState && height > 0) {
++        viewState->setTrackHeight(mixId, height);
++    }
++
++    for (size_t i = 0; i < oldTracks.size(); ++i) {
++        for (const trackedit::Clip& clip : oldClips[i]) {
++            trackeditProject->notifyAboutClipRemoved(clip);
++        }
++        trackeditProject->notifyAboutTrackRemoved(oldTracks[i]);
++    }
++
++    selectionController()->setSelectedTracks({ mixId });
++
++    projectHistory()->pushHistoryState(muse::trc("projectscene", "Merged tracks"), muse::trc("projectscene", "Merge tracks"));
++}
+diff --git a/src/projectscene/internal/trackmergecontroller.h b/src/projectscene/internal/trackmergecontroller.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..27e4becb3a20a95b05646d3e3cfd15902cf5a34f
+--- /dev/null
++++ b/src/projectscene/internal/trackmergecontroller.h
+@@ -0,0 +1,39 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include "framework/actions/actionable.h"
++#include "framework/actions/iactionsdispatcher.h"
++#include "framework/global/async/asyncable.h"
++#include "framework/global/modularity/ioc.h"
++#include "framework/interactive/iinteractive.h"
++
++#include "context/iglobalcontext.h"
++#include "trackedit/iprojecthistory.h"
++#include "trackedit/iselectioncontroller.h"
++#include "trackedit/itracksinteraction.h"
++
++namespace au::projectscene {
++//! Listening Tree: "lt-merge-tracks", in the track area's right-click menus. Mixes the selected
++//! audio tracks (selected tracks, and the tracks of selected clips) into one track, in place of
++//! the first of them, keeping its height and all their highlights. One undo step.
++class TrackMergeController : public muse::actions::Actionable, public muse::async::Asyncable, public muse::Contextable
++{
++    muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher{ this };
++    muse::ContextInject<context::IGlobalContext> globalContext{ this };
++    muse::ContextInject<muse::IInteractive> interactive{ this };
++    muse::ContextInject<trackedit::ISelectionController> selectionController{ this };
++    muse::ContextInject<trackedit::ITracksInteraction> tracksInteraction{ this };
++    muse::ContextInject<trackedit::IProjectHistory> projectHistory{ this };
++
++public:
++    TrackMergeController(const muse::modularity::ContextPtr& ctx)
++        : muse::Contextable(ctx) {}
++
++    void init();
++
++private:
++    void mergeSelectedTracks();
++};
++}
+diff --git a/src/projectscene/projectscenemodule.cpp b/src/projectscene/projectscenemodule.cpp
+index f4a2b83eb3f01e4b5a723f2fb0d6a5e986b8eee8..b0b28656bc189a900180491e6fdeccc4786f511c 100644
+--- a/src/projectscene/projectscenemodule.cpp
++++ b/src/projectscene/projectscenemodule.cpp
+@@ -20,6 +20,7 @@
+ #include "view/common/tracksviewstatemodel.h"
+ #include "view/common/trackviewstatemodel.h"
+ #include "view/tracksitemsview/trackhighlightsmodel.h"
++#include "internal/trackmergecontroller.h"
+ #include "view/tracksitemsview/highlightcontroller.h"
+ #include "view/common/customcursor.h"
+ 
+@@ -243,6 +244,7 @@ void ProjectSceneContext::registerExports()
+     m_uiActions = std::make_shared<ProjectSceneUiActions>(iocContext(), m_projectSceneActionsController);
+     m_realtimeEffectPanelTrackSelection = std::make_shared<RealtimeEffectPanelTrackSelection>(iocContext());
+     m_uiState = std::make_shared<ProjectSceneUiState>(iocContext());
++    m_trackMergeController = std::make_shared<TrackMergeController>(iocContext()); // Listening Tree
+ 
+     ioc()->registerExport<IProjectSceneActionsController>(mname, m_projectSceneActionsController);
+     ioc()->registerExport<IProjectSceneUiState>(mname, m_uiState);
+@@ -263,6 +265,7 @@ void ProjectSceneContext::onInit(const muse::IApplication::RunMode& mode)
+     m_projectSceneActionsController->init();
+     m_realtimeEffectPanelTrackSelection->init();
+     m_uiState->init();
++    m_trackMergeController->init(); // Listening Tree
+ 
+     auto ar = ioc()->resolve<muse::ui::IUiActionsRegister>(mname);
+     if (ar) {
+diff --git a/src/projectscene/projectscenemodule.h b/src/projectscene/projectscenemodule.h
+index e09bf9b7879be2db21d5cce9cca43a8f02115d10..3397199eb04b2889f1485ea9f025f402b072b4b3 100644
+--- a/src/projectscene/projectscenemodule.h
++++ b/src/projectscene/projectscenemodule.h
+@@ -11,6 +11,7 @@
+ namespace au::projectscene {
+ class ProjectSceneUiActions;
+ class ProjectSceneActionsController;
++class TrackMergeController;
+ class ProjectSceneConfiguration;
+ class RealtimeEffectPanelTrackSelection;
+ class ProjectSceneUiState;
+@@ -47,6 +48,7 @@ private:
+     std::shared_ptr<ProjectSceneActionsController> m_projectSceneActionsController;
+     std::shared_ptr<RealtimeEffectPanelTrackSelection> m_realtimeEffectPanelTrackSelection;
+     std::shared_ptr<ProjectSceneUiState> m_uiState;
++    std::shared_ptr<TrackMergeController> m_trackMergeController; // Listening Tree
+ };
+ }
+ 
+diff --git a/src/projectscene/view/tracksitemsview/canvascontextmenumodel.cpp b/src/projectscene/view/tracksitemsview/canvascontextmenumodel.cpp
+index 02a19b9b0e0de32934cad416a517d8eab4f6b2d7..732b4c631cda0c9c1bdbfb4215c49848431f4cfa 100644
+--- a/src/projectscene/view/tracksitemsview/canvascontextmenumodel.cpp
++++ b/src/projectscene/view/tracksitemsview/canvascontextmenumodel.cpp
+@@ -42,5 +42,9 @@ MenuItemList CanvasContextMenuModel::makeItems()
+         makeMenuItem("clear-selection")
+     };
+ 
++    // Listening Tree: merge the selected tracks into one
++    items.push_back(makeSeparator());
++    items.push_back(makeMenuItem("lt-merge-tracks"));
++
+     return items;
+ }
+diff --git a/src/projectscene/view/tracksitemsview/clipcontextmenumodel.cpp b/src/projectscene/view/tracksitemsview/clipcontextmenumodel.cpp
+index 4c1afd464b7104ea3b62dfec5e477963b6da35d4..e54a201458b3eda03eb88f9097d3291a9269a798 100644
+--- a/src/projectscene/view/tracksitemsview/clipcontextmenumodel.cpp
++++ b/src/projectscene/view/tracksitemsview/clipcontextmenumodel.cpp
+@@ -119,6 +119,10 @@ void ClipContextMenuModel::load()
+         }, muse::async::Asyncable::Mode::SetReplace);
+     }
+ 
++    // Listening Tree: merge the selected tracks into one
++    items.push_back(makeSeparator());
++    items.push_back(makeMenuItem("lt-merge-tracks"));
++
+     setItems(items);
+ 
+     updateColorCheckedState();
+diff --git a/src/projectscene/view/tracksitemsview/multiclipcontextmenumodel.cpp b/src/projectscene/view/tracksitemsview/multiclipcontextmenumodel.cpp
+index 2a3ad6a28a649516d6eb60e79fbecf4d3bd39818..8d4aa74517b14f3b65cddd763a3b2c0d7553cb08 100644
+--- a/src/projectscene/view/tracksitemsview/multiclipcontextmenumodel.cpp
++++ b/src/projectscene/view/tracksitemsview/multiclipcontextmenumodel.cpp
+@@ -55,5 +55,9 @@ MenuItemList MultiClipContextMenuModel::makeItems()
+         makeMenuItem("ungroup-clips"),
+     };
+ 
++    // Listening Tree: merge the selected tracks into one
++    items.push_back(makeSeparator());
++    items.push_back(makeMenuItem("lt-merge-tracks"));
++
+     return items;
+ }
+diff --git a/src/projectscene/view/tracksitemsview/selectioncontextmenumodel.cpp b/src/projectscene/view/tracksitemsview/selectioncontextmenumodel.cpp
+index 3fcb1b46eccce3c7345efb1059bdf78e90d55b4a..cb06e948ca35c853e9c7002c7ad6e6268fe14015 100644
+--- a/src/projectscene/view/tracksitemsview/selectioncontextmenumodel.cpp
++++ b/src/projectscene/view/tracksitemsview/selectioncontextmenumodel.cpp
+@@ -71,5 +71,9 @@ MenuItemList SelectionContextMenuModel::makeItems()
+                      muse::TranslatableString("selection", "Join"))
+     };
+ 
++    // Listening Tree: merge the selected tracks into one
++    items.push_back(makeSeparator());
++    items.push_back(makeMenuItem("lt-merge-tracks"));
++
+     return items;
+ }
