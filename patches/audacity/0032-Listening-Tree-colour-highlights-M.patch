@@ -1,0 +1,919 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 15:27:37 -0500
+Subject: [PATCH] Listening Tree: colour highlights (M)
+
+With part of one or more tracks selected, M shows pink, yellow and orange
+squares next to the mouse; clicking one colours the selected section of each
+selected track. Overlapped highlights are trimmed back, so a section has one
+colour.
+
+Each highlight has a tab at its top left. Clicking it shows the three colours,
+to change it, and a cross to remove it.
+
+Highlights are saved with the track in the project (TrackHighlightsAttachment,
+attribute lt_highlights) and copied with it, so adding, recolouring and
+removing them can be undone.
+
+diff --git a/src/app/configs/data/shortcuts.xml b/src/app/configs/data/shortcuts.xml
+index 4a0d8e14cc526345c8c7318e8950e50eddd1feb8..0b69043abde130bf236aae34b015f7bdfee3d55a 100644
+--- a/src/app/configs/data/shortcuts.xml
++++ b/src/app/configs/data/shortcuts.xml
+@@ -381,6 +381,10 @@
+         <seq>Ctrl+Del</seq>
+         <seq>Ctrl+Backspace</seq>
+     </SC>
++    <SC>
++        <key>lt-highlight</key>
++        <seq>M</seq>
++    </SC>
+     <SC>
+         <key>file-new</key>
+         <seq>N</seq>
+diff --git a/src/projectscene/CMakeLists.txt b/src/projectscene/CMakeLists.txt
+index 6b6b2348db8b2ccf72d90fbd30d8c21d157cc357..d7c30c4731cadb77326024c02a53111b6628c80a 100644
+--- a/src/projectscene/CMakeLists.txt
++++ b/src/projectscene/CMakeLists.txt
+@@ -40,6 +40,8 @@ set(MODULE_SRC
+ 
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackheightattachment.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackheightattachment.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackhighlightsattachment.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackhighlightsattachment.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackrulertypeattachment.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackrulertypeattachment.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/au3/trackviewtypeattachment.cpp
+@@ -136,6 +138,10 @@ set(MODULE_SRC
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/viewtrackitem.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemslistmodel.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemslistmodel.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackhighlightsmodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackhighlightsmodel.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/highlightcontroller.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/highlightcontroller.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemsmovecontroller.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemsmovecontroller.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackclipslistmodel.cpp
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.cpp b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8171af50c84394b8df157b0d05f9be294a55f2a7
+--- /dev/null
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+@@ -0,0 +1,118 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "trackhighlightsattachment.h"
++
++#include <iomanip>
++#include <locale>
++#include <sstream>
++
++#include "au3-xml/XMLAttributeValueView.h"
++#include "au3-xml/XMLWriter.h"
++
++namespace au::au3 {
++static const AttachedTrackObjects::RegisteredFactory keyTrackHighlights{
++    [](Au3Track& track) -> std::shared_ptr<TrackHighlightsAttachment> { return std::make_shared<TrackHighlightsAttachment>(track); }
++};
++
++//! "start:end:color;start:end:color", times in seconds with a '.' decimal point
++static constexpr auto HighlightsAttr = "lt_highlights";
++
++static std::string serialize(const std::vector<TrackHighlight>& highlights)
++{
++    std::ostringstream out;
++    out.imbue(std::locale::classic());
++    out << std::fixed << std::setprecision(6);
++
++    bool first = true;
++    for (const TrackHighlight& h : highlights) {
++        if (!first) {
++            out << ';';
++        }
++        first = false;
++        out << h.start << ':' << h.end << ':' << h.color;
++    }
++
++    return out.str();
++}
++
++static std::vector<TrackHighlight> deserialize(const std::string& text)
++{
++    std::vector<TrackHighlight> highlights;
++
++    std::istringstream items(text);
++    std::string item;
++    while (std::getline(items, item, ';')) {
++        std::istringstream in(item);
++        in.imbue(std::locale::classic());
++
++        TrackHighlight h;
++        char sep1 = 0;
++        char sep2 = 0;
++        if (!(in >> h.start >> sep1 >> h.end >> sep2) || sep1 != ':' || sep2 != ':') {
++            continue;
++        }
++        std::getline(in, h.color);
++        if (h.color.empty() || h.end <= h.start) {
++            continue;
++        }
++        highlights.push_back(h);
++    }
++
++    return highlights;
++}
++
++TrackHighlightsAttachment& TrackHighlightsAttachment::Get(Au3Track* track)
++{
++    return track->AttachedTrackObjects::Get<TrackHighlightsAttachment>(keyTrackHighlights);
++}
++
++const TrackHighlightsAttachment& TrackHighlightsAttachment::Get(const Au3Track* track)
++{
++    return Get(const_cast<Au3Track*>(track));
++}
++
++TrackHighlightsAttachment::TrackHighlightsAttachment(Au3Track& track)
++    : mTrack{track.shared_from_this()}
++{
++}
++
++void TrackHighlightsAttachment::Reparent(const std::shared_ptr<Au3Track>& parent)
++{
++    mTrack = parent;
++}
++
++void TrackHighlightsAttachment::CopyTo(Au3Track& track) const
++{
++    Get(&track).setHighlights(mHighlights);
++}
++
++void TrackHighlightsAttachment::WriteXMLAttributes(XMLWriter& writer) const
++{
++    if (mHighlights.empty()) {
++        return;
++    }
++
++    writer.WriteAttr(HighlightsAttr, wxString::FromUTF8(serialize(mHighlights)));
++}
++
++bool TrackHighlightsAttachment::HandleXMLAttribute(const std::string_view& attr, const XMLAttributeValueView& valueView)
++{
++    if (attr != HighlightsAttr) {
++        return false;
++    }
++
++    mHighlights = deserialize(valueView.ToString());
++    return true;
++}
++
++const std::vector<TrackHighlight>& TrackHighlightsAttachment::highlights() const
++{
++    return mHighlights;
++}
++
++void TrackHighlightsAttachment::setHighlights(const std::vector<TrackHighlight>& highlights)
++{
++    mHighlights = highlights;
++}
++}
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.h b/src/projectscene/internal/au3/trackhighlightsattachment.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1cd1ce9837286c2afbfcdf5adb29242d184ebee
+--- /dev/null
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.h
+@@ -0,0 +1,44 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include <memory>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "au3wrap/au3types.h"
++
++#include "au3-track/Track.h"
++
++namespace au::au3 {
++//! Listening Tree: a coloured highlight over part of a track
++struct TrackHighlight {
++    double start = 0.0;
++    double end = 0.0;
++    std::string color; //!< a colour name the view knows: "pink", "yellow" or "orange"
++};
++
++//! Listening Tree: the highlights of one track. They are saved with the track in the project
++//! (as a single XML attribute) and copied with it, so they are part of the undo history.
++class TrackHighlightsAttachment : public TrackAttachment
++{
++public:
++    static TrackHighlightsAttachment& Get(Au3Track* track);
++    static const TrackHighlightsAttachment& Get(const Au3Track* track);
++
++    TrackHighlightsAttachment(Au3Track& track);
++    void Reparent(const std::shared_ptr<Au3Track>& parent) override;
++    void CopyTo(Au3Track& track) const override;
++    void WriteXMLAttributes(XMLWriter& writer) const override;
++    bool HandleXMLAttribute(const std::string_view& attr, const XMLAttributeValueView& valueView) override;
++
++    const std::vector<TrackHighlight>& highlights() const;
++    void setHighlights(const std::vector<TrackHighlight>& highlights);
++
++private:
++    std::weak_ptr<Au3Track> mTrack;
++    std::vector<TrackHighlight> mHighlights;
++};
++}
+diff --git a/src/projectscene/internal/projectsceneuiactions.cpp b/src/projectscene/internal/projectsceneuiactions.cpp
+index fc3291f43e8a51aae7dc483af7f0e1d17f4c63bb..c0b34c8a50abf5e0d754d3f8e69897ed9f98579f 100644
+--- a/src/projectscene/internal/projectsceneuiactions.cpp
++++ b/src/projectscene/internal/projectsceneuiactions.cpp
+@@ -160,6 +160,14 @@ static UiActionList STATIC_ACTIONS = {
+              //: Action description: shown as a tooltip; can be a full sentence
+              TranslatableString("action_description", "Choose the device to play through")
+              ),
++    UiAction("lt-highlight",
++             au::context::UiCtxProjectOpened,
++             au::context::CTX_ANY,
++             //: Action title: shown as a menu item or a button label; keep it short
++             TranslatableString("action", "Highlight selection"),
++             //: Action description: shown as a tooltip; can be a full sentence
++             TranslatableString("action_description", "Colour the selected part of the track pink, yellow or orange")
++             ),
+     UiAction("lt-audio-host",
+              au::context::UiCtxAny,
+              au::context::CTX_ANY,
+diff --git a/src/projectscene/projectscenemodule.cpp b/src/projectscene/projectscenemodule.cpp
+index eab257033af716c8adadcf8d72aab9820c066e34..f4a2b83eb3f01e4b5a723f2fb0d6a5e986b8eee8 100644
+--- a/src/projectscene/projectscenemodule.cpp
++++ b/src/projectscene/projectscenemodule.cpp
+@@ -19,6 +19,8 @@
+ 
+ #include "view/common/tracksviewstatemodel.h"
+ #include "view/common/trackviewstatemodel.h"
++#include "view/tracksitemsview/trackhighlightsmodel.h"
++#include "view/tracksitemsview/highlightcontroller.h"
+ #include "view/common/customcursor.h"
+ 
+ #include "view/toolbars/audiosetupcontextmenumodel.h"
+@@ -143,6 +145,8 @@ void ProjectSceneModule::registerUiTypes()
+     // common
+     qmlRegisterType<TracksViewStateModel>("Audacity.ProjectScene", 1, 0, "TracksViewStateModel");
+     qmlRegisterType<TrackViewStateModel>("Audacity.ProjectScene", 1, 0, "TrackViewStateModel");
++    qmlRegisterType<TrackHighlightsModel>("Audacity.ProjectScene", 1, 0, "TrackHighlightsModel"); // Listening Tree
++    qmlRegisterType<HighlightController>("Audacity.ProjectScene", 1, 0, "HighlightController"); // Listening Tree
+     qmlRegisterType<CustomCursor>("Audacity.ProjectScene", 1, 0, "CustomCursor");
+     qmlRegisterSingletonType<CustomCursorProvider>("Audacity.ProjectScene", 1, 0, "CustomCursorProvider",
+                                                    [](QQmlEngine*, QJSEngine*) -> QObject* {
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index b22910003dd75d3be6fb94078798a649e13bcfaf..e8ba063642002b8bf1f75eafbd5a5d4980876975 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -69,8 +69,25 @@ Item {
+         trackId: root.trackId
+     }
+ 
++    // Listening Tree: this track's coloured highlights (M, or the tab above a highlight)
++    property TrackHighlightsModel highlightsModel: TrackHighlightsModel {
++        trackId: root.trackId
++    }
++
++    function highlightColor(name) {
++        switch (name) {
++        case "pink": return "#FF5FA2"
++        case "yellow": return "#FFD43B"
++        case "orange": return "#FF922B"
++        }
++        return "#FFD43B"
++    }
++
++    readonly property var highlightColorNames: ["pink", "yellow", "orange"]
++
+     function init() {
+         trackViewState.init()
++        highlightsModel.init()
+ 
+         root.initRequired()
+     }
+@@ -147,6 +164,152 @@ Item {
+         opacity: 0.3
+     }
+ 
++    // Listening Tree: coloured highlights over the track, each with a tab at its top left that
++    // opens a small row to change its colour or remove it
++    Repeater {
++        model: root.highlightsModel.highlights
++
++        delegate: Item {
++            id: highlightItem
++
++            required property var modelData
++
++            property bool menuOpen: false
++
++            readonly property real startX: root.context ? root.context.zoom * (modelData.start - root.context.frameStartTime) : 0
++            readonly property real endX: root.context ? root.context.zoom * (modelData.end - root.context.frameStartTime) : 0
++
++            anchors.top: root.top
++            anchors.bottom: root.bottom
++            anchors.bottomMargin: sep.thickness
++
++            x: startX
++            width: Math.max(1, endX - startX)
++            z: 3
++
++            Rectangle {
++                anchors.fill: parent
++                color: root.highlightColor(highlightItem.modelData.color)
++                opacity: 0.38
++            }
++
++            Rectangle {
++                id: highlightTab
++
++                y: 0
++                width: 22
++                height: 14
++                radius: 3
++
++                color: root.highlightColor(highlightItem.modelData.color)
++                border.color: tabMouseArea.containsMouse || highlightItem.menuOpen ? ui.theme.fontPrimaryColor : "transparent"
++                border.width: 1
++
++                StyledTextLabel {
++                    anchors.centerIn: parent
++                    text: "▾"
++                    color: "#000000"
++                    font.pixelSize: 10
++                }
++
++                MouseArea {
++                    id: tabMouseArea
++
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    cursorShape: Qt.PointingHandCursor
++
++                    onClicked: {
++                        highlightItem.menuOpen = !highlightItem.menuOpen
++                    }
++                }
++            }
++
++            Rectangle {
++                id: highlightMenu
++
++                anchors.top: highlightTab.bottom
++                anchors.topMargin: 2
++
++                width: highlightMenuRow.width + 8
++                height: highlightMenuRow.height + 8
++                radius: 4
++
++                visible: highlightItem.menuOpen
++                color: ui.theme.backgroundPrimaryColor
++                border.color: ui.theme.strokeColor
++                border.width: 1
++
++                Row {
++                    id: highlightMenuRow
++
++                    anchors.centerIn: parent
++                    spacing: 4
++
++                    Repeater {
++                        model: root.highlightColorNames
++
++                        delegate: Rectangle {
++                            required property string modelData
++
++                            width: 18
++                            height: 18
++                            radius: 3
++
++                            color: root.highlightColor(modelData)
++                            border.color: colorMouseArea.containsMouse || modelData === highlightItem.modelData.color
++                                          ? ui.theme.fontPrimaryColor : "transparent"
++                            border.width: 2
++
++                            MouseArea {
++                                id: colorMouseArea
++
++                                anchors.fill: parent
++                                hoverEnabled: true
++                                cursorShape: Qt.PointingHandCursor
++
++                                onClicked: {
++                                    highlightItem.menuOpen = false
++                                    root.highlightsModel.setHighlightColor(highlightItem.modelData.index, parent.modelData)
++                                }
++                            }
++                        }
++                    }
++
++                    // Remove the highlight
++                    Rectangle {
++                        width: 18
++                        height: 18
++                        radius: 3
++
++                        color: "transparent"
++                        border.color: removeMouseArea.containsMouse ? ui.theme.fontPrimaryColor : ui.theme.strokeColor
++                        border.width: 1
++
++                        StyledTextLabel {
++                            anchors.centerIn: parent
++                            text: "✕"
++                            font.pixelSize: 11
++                        }
++
++                        MouseArea {
++                            id: removeMouseArea
++
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: Qt.PointingHandCursor
++
++                            onClicked: {
++                                highlightItem.menuOpen = false
++                                root.highlightsModel.removeHighlight(highlightItem.modelData.index)
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     Rectangle {
+         id: selectedTrackHighlight
+ 
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+index f64a4aa7daad570ca9199ee540f90daa13ecbeb0..dc3cc6762b20d4192ec1129810cc2a4ee6b04a82 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+@@ -94,6 +94,88 @@ Rectangle {
+         id: hoverCursorHandler
+     }
+ 
++    // Listening Tree: M, with part of a track selected, shows three colour squares next to the
++    // mouse; clicking one highlights the selection in that colour. Clicking anywhere else closes it.
++    readonly property var highlightColors: [
++        { name: "pink", color: "#FF5FA2" },
++        { name: "yellow", color: "#FFD43B" },
++        { name: "orange", color: "#FF922B" }
++    ]
++
++    HighlightController {
++        id: highlightController
++
++        onPickerRequested: {
++            const p = hoverCursorHandler.hovered ? hoverCursorHandler.point.position : Qt.point(root.width / 2, root.height / 2)
++            highlightPicker.x = Math.max(4, Math.min(p.x - highlightPicker.width / 2, root.width - highlightPicker.width - 4))
++            highlightPicker.y = Math.max(4, Math.min(p.y - highlightPicker.height - 10, root.height - highlightPicker.height - 4))
++            highlightPicker.visible = true
++        }
++    }
++
++    MouseArea {
++        anchors.fill: parent
++        z: 1000
++
++        visible: highlightPicker.visible
++        acceptedButtons: Qt.AllButtons
++
++        onPressed: {
++            highlightPicker.visible = false
++        }
++    }
++
++    Rectangle {
++        id: highlightPicker
++
++        z: 1001
++        visible: false
++
++        width: highlightPickerRow.width + 12
++        height: highlightPickerRow.height + 12
++        radius: 4
++
++        color: ui.theme.backgroundPrimaryColor
++        border.color: ui.theme.strokeColor
++        border.width: 1
++
++        Row {
++            id: highlightPickerRow
++
++            anchors.centerIn: parent
++            spacing: 6
++
++            Repeater {
++                model: root.highlightColors
++
++                delegate: Rectangle {
++                    required property var modelData
++
++                    width: 26
++                    height: 26
++                    radius: 3
++
++                    color: modelData.color
++                    border.color: pickerSquareMouseArea.containsMouse ? ui.theme.fontPrimaryColor : "transparent"
++                    border.width: 2
++
++                    MouseArea {
++                        id: pickerSquareMouseArea
++
++                        anchors.fill: parent
++                        hoverEnabled: true
++                        cursorShape: Qt.PointingHandCursor
++
++                        onClicked: {
++                            highlightPicker.visible = false
++                            highlightController.applyColor(parent.modelData.name)
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     QtObject {
+         id: prv
+ 
+@@ -256,6 +338,7 @@ Rectangle {
+         playPositionActionController.init()
+         tracksViewState.init()
+         itemsMoveController.init()
++        highlightController.init() // Listening Tree
+         project.init();
+ 
+         //! NOTE Loading tracks, or rather clips, is the most havy operation.
+diff --git a/src/projectscene/view/tracksitemsview/highlightcontroller.cpp b/src/projectscene/view/tracksitemsview/highlightcontroller.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2932522d0e6629dae16faca772b2c5bc0d63cb70
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/highlightcontroller.cpp
+@@ -0,0 +1,100 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "highlightcontroller.h"
++
++#include <algorithm>
++#include <vector>
++
++#include "framework/global/translation.h"
++
++#include "au3wrap/au3types.h"
++#include "au3wrap/internal/domaccessor.h"
++
++#include "projectscene/internal/au3/trackhighlightsattachment.h"
++
++using namespace au::projectscene;
++
++static const muse::actions::ActionCode HIGHLIGHT_ACTION("lt-highlight");
++
++HighlightController::HighlightController(QObject* parent)
++    : QObject(parent), muse::Contextable(muse::iocCtxForQmlObject(this))
++{
++}
++
++void HighlightController::init()
++{
++    dispatcher()->reg(this, HIGHLIGHT_ACTION, this, &HighlightController::onHighlightAction);
++}
++
++bool HighlightController::hasSelection() const
++{
++    if (!globalContext()->currentProject()) {
++        return false;
++    }
++
++    const trackedit::secs_t start = selectionController()->dataSelectedStartTime();
++    const trackedit::secs_t end = selectionController()->dataSelectedEndTime();
++
++    return end > start && !selectionController()->selectedTracks().empty();
++}
++
++void HighlightController::onHighlightAction()
++{
++    if (hasSelection()) {
++        emit pickerRequested();
++    }
++}
++
++void HighlightController::applyColor(const QString& color)
++{
++    if (!hasSelection() || color.isEmpty()) {
++        return;
++    }
++
++    auto* au3Project = reinterpret_cast<au3::Au3Project*>(globalContext()->currentProject()->au3ProjectPtr());
++    if (!au3Project) {
++        return;
++    }
++
++    const double start = selectionController()->dataSelectedStartTime();
++    const double end = selectionController()->dataSelectedEndTime();
++
++    bool changed = false;
++    for (const trackedit::TrackId trackId : selectionController()->selectedTracks()) {
++        au3::Au3Track* track = au3::DomAccessor::findTrack(*au3Project, au3::Au3TrackId(trackId));
++        if (!track) {
++            continue;
++        }
++
++        au3::TrackHighlightsAttachment& attachment = au3::TrackHighlightsAttachment::Get(track);
++
++        // Keep the parts of existing highlights outside the new one, then add the new one
++        std::vector<au3::TrackHighlight> highlights;
++        for (const au3::TrackHighlight& h : attachment.highlights()) {
++            if (h.end <= start || h.start >= end) {
++                highlights.push_back(h);
++                continue;
++            }
++            if (h.start < start) {
++                highlights.push_back({ h.start, start, h.color });
++            }
++            if (h.end > end) {
++                highlights.push_back({ end, h.end, h.color });
++            }
++        }
++        highlights.push_back({ start, end, color.toStdString() });
++
++        std::sort(highlights.begin(), highlights.end(), [](const au3::TrackHighlight& a, const au3::TrackHighlight& b) {
++            return a.start < b.start;
++        });
++
++        attachment.setHighlights(highlights);
++        changed = true;
++    }
++
++    if (changed) {
++        projectHistory()->pushHistoryState(muse::trc("projectscene", "Highlighted selection"),
++                                           muse::trc("projectscene", "Highlight"));
++    }
++}
+diff --git a/src/projectscene/view/tracksitemsview/highlightcontroller.h b/src/projectscene/view/tracksitemsview/highlightcontroller.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2059d268a6ce6c8034d2d8d1768c95f5a39ae586
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/highlightcontroller.h
+@@ -0,0 +1,47 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include <QObject>
++#include <QString>
++
++#include "framework/actions/actionable.h"
++#include "framework/actions/iactionsdispatcher.h"
++#include "framework/global/async/asyncable.h"
++#include "framework/global/modularity/ioc.h"
++
++#include "context/iglobalcontext.h"
++#include "trackedit/iprojecthistory.h"
++#include "trackedit/iselectioncontroller.h"
++
++namespace au::projectscene {
++//! Listening Tree: the "lt-highlight" action (M). With part of one or more tracks selected, it
++//! asks the view to show the colour squares; applyColor() then highlights the selection.
++class HighlightController : public QObject, public muse::async::Asyncable, public muse::actions::Actionable,
++    public muse::Contextable
++{
++    Q_OBJECT
++
++    muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher{ this };
++    muse::ContextInject<context::IGlobalContext> globalContext{ this };
++    muse::ContextInject<trackedit::ISelectionController> selectionController{ this };
++    muse::ContextInject<trackedit::IProjectHistory> projectHistory{ this };
++
++public:
++    explicit HighlightController(QObject* parent = nullptr);
++
++    Q_INVOKABLE void init();
++
++    //! Highlights the selected part of every selected track in this colour ("pink", "yellow" or
++    //! "orange"). Highlights it overlaps are trimmed back, so a section only ever has one colour.
++    Q_INVOKABLE void applyColor(const QString& color);
++
++signals:
++    void pickerRequested();
++
++private:
++    void onHighlightAction();
++    bool hasSelection() const;
++};
++}
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f452d3ec874a30ed238c2939e696d672e50b091
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+@@ -0,0 +1,139 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "trackhighlightsmodel.h"
++
++#include <QVariantMap>
++
++#include "framework/global/translation.h"
++
++#include "au3wrap/au3types.h"
++#include "au3wrap/internal/domaccessor.h"
++
++#include "projectscene/internal/au3/trackhighlightsattachment.h"
++
++using namespace au::projectscene;
++
++namespace {
++au::au3::TrackHighlightsAttachment* findHighlights(const au::project::IAudacityProjectPtr& project, au::trackedit::TrackId trackId)
++{
++    if (!project || trackId < 0) {
++        return nullptr;
++    }
++
++    auto* au3Project = reinterpret_cast<au::au3::Au3Project*>(project->au3ProjectPtr());
++    if (!au3Project) {
++        return nullptr;
++    }
++
++    au::au3::Au3Track* track = au::au3::DomAccessor::findTrack(*au3Project, au::au3::Au3TrackId(trackId));
++    if (!track) {
++        return nullptr;
++    }
++
++    return &au::au3::TrackHighlightsAttachment::Get(track);
++}
++}
++
++TrackHighlightsModel::TrackHighlightsModel(QObject* parent)
++    : QObject(parent), muse::Contextable(muse::iocCtxForQmlObject(this))
++{
++}
++
++void TrackHighlightsModel::init()
++{
++    globalContext()->currentProjectChanged().onNotify(this, [this]() {
++        init();
++    }, muse::async::Asyncable::Mode::SetReplace);
++
++    if (projectHistory()) {
++        projectHistory()->historyChanged().onReceive(this, [this](const trackedit::HistoryEvent&) {
++            reload();
++        }, muse::async::Asyncable::Mode::SetReplace);
++    }
++
++    reload();
++}
++
++QVariant TrackHighlightsModel::trackId() const
++{
++    return QVariant::fromValue(m_trackId);
++}
++
++void TrackHighlightsModel::setTrackId(const QVariant& trackId)
++{
++    const trackedit::TrackId newTrackId = trackId.toLongLong();
++    if (m_trackId == newTrackId) {
++        return;
++    }
++
++    m_trackId = newTrackId;
++    emit trackIdChanged();
++
++    reload();
++}
++
++QVariantList TrackHighlightsModel::highlights() const
++{
++    return m_highlights;
++}
++
++void TrackHighlightsModel::reload()
++{
++    QVariantList list;
++
++    if (const au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId)) {
++        const std::vector<au3::TrackHighlight>& highlights = attachment->highlights();
++        for (size_t i = 0; i < highlights.size(); ++i) {
++            QVariantMap item;
++            item["start"] = highlights[i].start;
++            item["end"] = highlights[i].end;
++            item["color"] = QString::fromStdString(highlights[i].color);
++            item["index"] = static_cast<int>(i);
++            list << item;
++        }
++    }
++
++    if (list == m_highlights) {
++        return;
++    }
++
++    m_highlights = list;
++    emit highlightsChanged();
++}
++
++void TrackHighlightsModel::setHighlightColor(int index, const QString& color)
++{
++    au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
++    if (!attachment || index < 0 || index >= static_cast<int>(attachment->highlights().size())) {
++        return;
++    }
++
++    std::vector<au3::TrackHighlight> highlights = attachment->highlights();
++    if (highlights[index].color == color.toStdString()) {
++        return;
++    }
++
++    highlights[index].color = color.toStdString();
++    attachment->setHighlights(highlights);
++
++    projectHistory()->pushHistoryState(muse::trc("projectscene", "Changed highlight color"),
++                                       muse::trc("projectscene", "Highlight color"));
++    reload();
++}
++
++void TrackHighlightsModel::removeHighlight(int index)
++{
++    au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
++    if (!attachment || index < 0 || index >= static_cast<int>(attachment->highlights().size())) {
++        return;
++    }
++
++    std::vector<au3::TrackHighlight> highlights = attachment->highlights();
++    highlights.erase(highlights.begin() + index);
++    attachment->setHighlights(highlights);
++
++    projectHistory()->pushHistoryState(muse::trc("projectscene", "Removed highlight"),
++                                       muse::trc("projectscene", "Remove highlight"));
++    reload();
++}
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f595965a0d929306b105f073822dac1bb2a03376
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+@@ -0,0 +1,54 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include <QObject>
++#include <QString>
++#include <QVariant>
++#include <QVariantList>
++
++#include "framework/global/async/asyncable.h"
++#include "framework/global/modularity/ioc.h"
++
++#include "context/iglobalcontext.h"
++#include "trackedit/iprojecthistory.h"
++#include "trackedit/trackedittypes.h"
++
++namespace au::projectscene {
++//! Listening Tree: the coloured highlights of one track, for the track view. Each entry of
++//! `highlights` is { start, end, color, index } (times in seconds).
++class TrackHighlightsModel : public QObject, public muse::async::Asyncable, public muse::Contextable
++{
++    Q_OBJECT
++
++    Q_PROPERTY(QVariant trackId READ trackId WRITE setTrackId NOTIFY trackIdChanged FINAL)
++    Q_PROPERTY(QVariantList highlights READ highlights NOTIFY highlightsChanged FINAL)
++
++    muse::ContextInject<context::IGlobalContext> globalContext{ this };
++    muse::ContextInject<trackedit::IProjectHistory> projectHistory{ this };
++
++public:
++    explicit TrackHighlightsModel(QObject* parent = nullptr);
++
++    Q_INVOKABLE void init();
++
++    QVariant trackId() const;
++    void setTrackId(const QVariant& trackId);
++
++    QVariantList highlights() const;
++
++    Q_INVOKABLE void setHighlightColor(int index, const QString& color);
++    Q_INVOKABLE void removeHighlight(int index);
++
++signals:
++    void trackIdChanged();
++    void highlightsChanged();
++
++private:
++    void reload();
++
++    trackedit::TrackId m_trackId = -1;
++    QVariantList m_highlights;
++};
++}
