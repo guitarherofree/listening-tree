@@ -10,6 +10,12 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-27
+
+**No device notices.**
+
+- **No more "Playback device changed" or "Recording device changed" pop-ups** when you plug an interface in or out, or when the Mac switches its default audio device. The device dropdowns in the toolbar still show what's in use.
+
 ## [0.16.0] - 2026-12-03
 
 **A toolbar that stays put.**

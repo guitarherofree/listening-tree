@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Sun, 27 Dec 2026 20:55:39 -0500
+Subject: [PATCH] Listening Tree: no notices when the audio devices change
+
+The "Playback device changed" and "Recording device changed" notices no longer
+pop up when the devices in use change (a device plugged in or out, or the system
+default switching). The toolbar's device dropdowns already show the devices.
+
+diff --git a/src/playback/internal/playbackcontroller.cpp b/src/playback/internal/playbackcontroller.cpp
+index cde3117e43351e989583d4d358b276567ad961ce..7b8997c1fcb242c3ef115701287534b1d2339ef1 100644
+--- a/src/playback/internal/playbackcontroller.cpp
++++ b/src/playback/internal/playbackcontroller.cpp
+@@ -135,21 +135,8 @@ void PlaybackController::init()
+         m_isPlayAllowedChanged.notify();
+     });
+ 
+-    audioDriverController()->usedOutputDeviceChanged().onReceive(this, [this](const std::string& device) {
+-        const std::string message = device.empty()
+-                                    ? muse::trc("playback", "No playback device is available.")
+-                                    : muse::qtrc("playback", "“%1” is now used for playback.")
+-                                    .arg(QString::fromStdString(device)).toStdString();
+-        toastService()->showInfo(muse::trc("playback", "Playback device changed"), message);
+-    });
+-
+-    audioDriverController()->usedInputDeviceChanged().onReceive(this, [this](const std::string& device) {
+-        const std::string message = device.empty()
+-                                    ? muse::trc("playback", "No recording device is available.")
+-                                    : muse::qtrc("playback", "“%1” is now used for recording.")
+-                                    .arg(QString::fromStdString(device)).toStdString();
+-        toastService()->showInfo(muse::trc("playback", "Recording device changed"), message);
+-    });
++    //! Listening Tree: no "Playback device changed" / "Recording device changed" notices when
++    //! the devices in use change; the toolbar's device dropdowns already show them
+ }
+ 
+ void PlaybackController::deinit()
