@@ -1,0 +1,394 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 18:33:27 -0500
+Subject: [PATCH] Listening Tree: hold R for 3 seconds to overdub
+
+R now records when it is released (and still stops at once while recording).
+Held for 3 seconds, it starts an overdub instead: a new track recorded from the
+playhead while the other tracks play.
+
+HoldRecordKeyFilter (an application event filter) takes plain R from the
+shortcut system when a main window has focus and no text field does, and tells
+a short press from a hold. IRecord::setNextStartTime() lets the next start()
+record from the playhead instead of after the existing audio.
+
+diff --git a/src/record/CMakeLists.txt b/src/record/CMakeLists.txt
+index c8ff1dcae644593a4149e8eb2bb0f0e806ae24e8..1f845747c555b2afecaa4769e5443bac152c4dea 100644
+--- a/src/record/CMakeLists.txt
++++ b/src/record/CMakeLists.txt
+@@ -21,6 +21,8 @@ set(MODULE_SRC
+     #internal
+     ${CMAKE_CURRENT_LIST_DIR}/internal/recordconfiguration.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/recordconfiguration.h
++    ${CMAKE_CURRENT_LIST_DIR}/internal/holdrecordkeyfilter.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/internal/holdrecordkeyfilter.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/recordcontroller.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/internal/recordcontroller.h
+     ${CMAKE_CURRENT_LIST_DIR}/internal/recordmetercontroller.cpp
+diff --git a/src/record/internal/au3/au3record.cpp b/src/record/internal/au3/au3record.cpp
+index a794ef5cd26744d84a2cc476ba646e02dda9754b..9ea4d22934c03f3601834cf13a07ada7a768dedb 100644
+--- a/src/record/internal/au3/au3record.cpp
++++ b/src/record/internal/au3/au3record.cpp
+@@ -353,10 +353,19 @@ void Au3Record::init()
+     });
+ }
+ 
++void Au3Record::setNextStartTime(muse::secs_t startTime)
++{
++    m_nextStartTime = std::max(0.0, static_cast<double>(startTime));
++}
++
+ muse::Ret Au3Record::start()
+ {
+     //! NOTE: copied from ProjectAudioManager::OnRecord
+ 
++    // Listening Tree: an overdub records from the playhead (setNextStartTime), for this start only
++    const std::optional<double> startTimeOverride = m_nextStartTime;
++    m_nextStartTime.reset();
++
+     //! TODO: should be configurable
+     bool altAppearance = false;
+ 
+@@ -380,6 +389,9 @@ muse::Ret Au3Record::start()
+             t0 = std::max(t0, waveTrack->GetEndTime());
+         }
+     }
++    if (startTimeOverride) {
++        t0 = *startTimeOverride;
++    }
+     double t1 = DBL_MAX;
+     selectionController()->resetSelectedClips();
+ 
+diff --git a/src/record/internal/au3/au3record.h b/src/record/internal/au3/au3record.h
+index b281cc118fe538e0f8c49dc24781c6a645a9e324..b662a21c6c63e00d065763d574728e6996a161aa 100644
+--- a/src/record/internal/au3/au3record.h
++++ b/src/record/internal/au3/au3record.h
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <optional>
+ #include <vector>
+ 
+ #include "framework/global/async/asyncable.h"
+@@ -47,6 +48,7 @@ public:
+     void init();
+ 
+     muse::Ret start() override;
++    void setNextStartTime(muse::secs_t startTime) override; // Listening Tree
+     muse::Ret pause() override;
+     muse::Ret resume() override;
+     muse::Ret stop() override;
+@@ -78,6 +80,8 @@ private:
+     void cancelRecording();
+     void commitRecording();
+ 
++    std::optional<double> m_nextStartTime; // Listening Tree: see setNextStartTime()
++
+     void notifyAboutRecordClipsChanged();
+ 
+     void rebuildRecordingClipKeys();
+diff --git a/src/record/internal/holdrecordkeyfilter.cpp b/src/record/internal/holdrecordkeyfilter.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce293f7dc4d3ba08f1a4fb6c5f983f4fa562613a
+--- /dev/null
++++ b/src/record/internal/holdrecordkeyfilter.cpp
+@@ -0,0 +1,133 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "holdrecordkeyfilter.h"
++
++#include <QCoreApplication>
++#include <QGuiApplication>
++#include <QInputMethodQueryEvent>
++#include <QKeyEvent>
++#include <QWindow>
++
++using namespace au::record;
++
++static bool isPlainR(const QKeyEvent* keyEvent)
++{
++    const Qt::KeyboardModifiers modifiers = keyEvent->modifiers() & ~Qt::KeypadModifier;
++    return keyEvent->key() == Qt::Key_R && modifiers == Qt::NoModifier;
++}
++
++//! A text field (a label, a highlight note, a search box…) gets R as a letter
++static bool textInputHasFocus()
++{
++    QObject* focusObject = QGuiApplication::focusObject();
++    if (!focusObject) {
++        return false;
++    }
++
++    QInputMethodQueryEvent query(Qt::ImEnabled);
++    QCoreApplication::sendEvent(focusObject, &query);
++    return query.value(Qt::ImEnabled).toBool();
++}
++
++//! Only in a main window: dialogs and popups are transient windows of it
++static bool mainWindowHasFocus()
++{
++    const QWindow* window = QGuiApplication::focusWindow();
++    return window && !window->transientParent();
++}
++
++HoldRecordKeyFilter::HoldRecordKeyFilter(Callbacks callbacks, int holdMs, QObject* parent)
++    : QObject(parent), m_callbacks(std::move(callbacks))
++{
++    m_holdTimer.setSingleShot(true);
++    m_holdTimer.setInterval(holdMs);
++
++    connect(&m_holdTimer, &QTimer::timeout, this, [this]() {
++        if (m_state != State::Holding) {
++            return;
++        }
++
++        m_state = State::LongDone;
++
++        if (QGuiApplication::applicationState() == Qt::ApplicationActive && m_callbacks.onLongPress) {
++            m_callbacks.onLongPress();
++        }
++    });
++}
++
++void HoldRecordKeyFilter::reset()
++{
++    m_holdTimer.stop();
++    m_state = State::Idle;
++}
++
++bool HoldRecordKeyFilter::eventFilter(QObject* watched, QEvent* event)
++{
++    switch (event->type()) {
++    case QEvent::ShortcutOverride: {
++        const auto* keyEvent = static_cast<QKeyEvent*>(event);
++        if (!isPlainR(keyEvent) || !mainWindowHasFocus() || textInputHasFocus()) {
++            break;
++        }
++
++        if (m_state == State::Idle) {
++            m_state = State::Taken;
++        }
++
++        // Accepting the override keeps the R shortcut from firing; the key press comes here next
++        event->accept();
++        return true;
++    }
++    case QEvent::KeyPress: {
++        const auto* keyEvent = static_cast<QKeyEvent*>(event);
++        if (!isPlainR(keyEvent) || m_state == State::Idle) {
++            break;
++        }
++
++        if (keyEvent->isAutoRepeat() || m_state != State::Taken) {
++            return true; // repeats while R is held
++        }
++
++        if (m_callbacks.actOnPress && m_callbacks.actOnPress()) {
++            m_state = State::PressDone;
++            if (m_callbacks.onPress) {
++                m_callbacks.onPress();
++            }
++        } else {
++            m_state = State::Holding;
++            m_holdTimer.start();
++        }
++        return true;
++    }
++    case QEvent::KeyRelease: {
++        const auto* keyEvent = static_cast<QKeyEvent*>(event);
++        if (!isPlainR(keyEvent) || m_state == State::Idle) {
++            break;
++        }
++
++        if (keyEvent->isAutoRepeat()) {
++            return true;
++        }
++
++        const State state = m_state;
++        reset();
++
++        if (state == State::Holding && m_callbacks.onShortPress) {
++            m_callbacks.onShortPress();
++        }
++        return true;
++    }
++    case QEvent::ApplicationStateChange:
++        // The release may go to another app; don't let the hold fire later
++        if (static_cast<QApplicationStateChangeEvent*>(event)->applicationState() != Qt::ApplicationActive
++            && (m_state == State::Holding || m_state == State::Taken)) {
++            reset();
++        }
++        break;
++    default:
++        break;
++    }
++
++    return QObject::eventFilter(watched, event);
++}
+diff --git a/src/record/internal/holdrecordkeyfilter.h b/src/record/internal/holdrecordkeyfilter.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..80df09e141ca1c6bd1f389d29f4dc7ddf4c1ebb6
+--- /dev/null
++++ b/src/record/internal/holdrecordkeyfilter.h
+@@ -0,0 +1,48 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include <functional>
++
++#include <QObject>
++#include <QTimer>
++
++namespace au::record {
++//! Listening Tree: tells a short press of R from holding it.
++//!
++//! R is taken from the shortcut system (its ShortcutOverride is accepted) when a main window
++//! (not a dialog or popup) has focus and no text field does. While recording, a press acts at once
++//! (onPress). Otherwise a release within holdMs is a short press (onShortPress), and holding R
++//! for holdMs calls onLongPress while it is still held.
++class HoldRecordKeyFilter : public QObject
++{
++public:
++    struct Callbacks {
++        std::function<bool()> actOnPress;  //!< true: act on the press itself (e.g. while recording)
++        std::function<void()> onPress;
++        std::function<void()> onShortPress;
++        std::function<void()> onLongPress;
++    };
++
++    HoldRecordKeyFilter(Callbacks callbacks, int holdMs, QObject* parent = nullptr);
++
++protected:
++    bool eventFilter(QObject* watched, QEvent* event) override;
++
++private:
++    enum class State {
++        Idle,
++        Taken,      //!< the shortcut was taken; waiting for the key press
++        Holding,    //!< pressed, the hold timer is running
++        LongDone,   //!< the long press fired; waiting for the release
++        PressDone   //!< acted on the press; waiting for the release
++    };
++
++    void reset();
++
++    Callbacks m_callbacks;
++    QTimer m_holdTimer;
++    State m_state = State::Idle;
++};
++}
+diff --git a/src/record/internal/recordcontroller.cpp b/src/record/internal/recordcontroller.cpp
+index 747d902d89c65a440af664c009c35806ea412be2..4c3ef958cd28d0fe6251ce5d6a6362ff66ad7f0d 100644
+--- a/src/record/internal/recordcontroller.cpp
++++ b/src/record/internal/recordcontroller.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include <cmath>
+ 
++#include <QCoreApplication>
++
+ using namespace muse;
+ using namespace au::record;
+ using namespace muse::async;
+@@ -35,6 +37,26 @@ void RecordController::init()
+     dispatcher()->reg(this, RECORD_TOGGLE_INPUT_MONITORING, this, &RecordController::toggleInputMonitoring);
+     dispatcher()->reg(this, RECORD_LEAD_IN_RECORDING_QUERY, this, &RecordController::leadInRecording);
+ 
++    // Listening Tree: R records when it is released (or stops at once while recording); held for
++    // 3 seconds it starts an overdub instead
++    if (QCoreApplication::instance()) {
++        HoldRecordKeyFilter::Callbacks callbacks;
++        callbacks.actOnPress = [this]() { return isRecording(); };
++        callbacks.onPress = [this]() { toggleRecord(); };
++        callbacks.onShortPress = [this]() {
++            if (isRecording() || isRecordAllowed()) {
++                toggleRecord();
++            }
++        };
++        callbacks.onLongPress = [this]() {
++            if (!isRecording() && isRecordAllowed()) {
++                startOverdub();
++            }
++        };
++        m_recordKeyFilter = std::make_unique<HoldRecordKeyFilter>(callbacks, 3000);
++        QCoreApplication::instance()->installEventFilter(m_recordKeyFilter.get());
++    }
++
+     playbackController()->isPlayingChanged().onNotify(this, [this]() {
+         m_isRecordAllowedChanged.notify();
+     });
+@@ -159,6 +181,23 @@ void RecordController::startWithNewTrack()
+     setCurrentRecordStatus(RecordStatus::Running);
+ }
+ 
++void RecordController::startOverdub()
++{
++    IF_ASSERT_FAILED(record()) {
++        return;
++    }
++
++    // Listening Tree: an overdub is a new track recorded from the playhead while the other tracks
++    // play (recording always plays the tracks it isn't recording into)
++    muse::secs_t startTime = 0.0;
++    if (const context::IPlaybackStatePtr playbackState = globalContext()->playbackState()) {
++        startTime = playbackState->playbackPosition();
++    }
++
++    record()->setNextStartTime(startTime);
++    startWithNewTrack();
++}
++
+ void RecordController::pause()
+ {
+     IF_ASSERT_FAILED(record()) {
+diff --git a/src/record/internal/recordcontroller.h b/src/record/internal/recordcontroller.h
+index 95415f5a503d86abd5c6341d2d4ebd6becd3daef..b25582d1233b172677ad82da76c737d2d65546d3 100644
+--- a/src/record/internal/recordcontroller.h
++++ b/src/record/internal/recordcontroller.h
+@@ -21,6 +21,10 @@
+ #include "record/irecordconfiguration.h"
+ 
+ #include "record/irecord.h"
++
++#include <memory>
++
++#include "holdrecordkeyfilter.h"
+ #include "record/irecordcontroller.h"
+ 
+ namespace au::record {
+@@ -83,6 +87,7 @@ private:
+     void recordOnNewTrack();
+     void start();
+     void startWithNewTrack();
++    void startOverdub(); // Listening Tree: R held for 3 s
+     void pause();
+     void resume();
+     void stop();
+@@ -108,6 +113,8 @@ private:
+     std::vector<trackedit::TrackId> m_leadInRecordingTrackIds;
+ 
+     std::vector<trackedit::TrackId> m_lastTakeTrackIds;
++
++    std::unique_ptr<HoldRecordKeyFilter> m_recordKeyFilter; // Listening Tree
+ };
+ }
+ 
+diff --git a/src/record/irecord.h b/src/record/irecord.h
+index 3c1d23dbbaf87f5d68913f61b2fbdeeecca8fbd4..2562023bd2cd3f09f119afd42206a9338460cdff 100644
+--- a/src/record/irecord.h
++++ b/src/record/irecord.h
+@@ -23,6 +23,10 @@ public:
+     virtual ~IRecord() = default;
+ 
+     virtual muse::Ret start() = 0;
++
++    //! Listening Tree: the next start() records from this time instead of after the existing
++    //! audio (an overdub from the playhead). It applies to one start() only.
++    virtual void setNextStartTime(muse::secs_t startTime) { (void)startTime; }
+     virtual muse::Ret pause() = 0;
+     virtual muse::Ret resume() = 0;
+     virtual muse::Ret stop() = 0;

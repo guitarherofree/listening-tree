@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 18:28:37 -0500
+Subject: [PATCH] Listening Tree: a dragged track height stays
+
+The height last given to an audio track by dragging its bottom edge is
+remembered (setting projectscene/listeningTreeTrackHeight) and used for new
+audio tracks too, in every project and window and after a restart, so it stays
+until a track is dragged again. Until then new tracks fill the view as before.
+
+diff --git a/src/projectscene/internal/projectviewstate.cpp b/src/projectscene/internal/projectviewstate.cpp
+index b57bb78d17405436474d1d1deda20184c42ebd0a..d4ca9dde55fa034f930c329a2ee33cfa93f3a63e 100644
+--- a/src/projectscene/internal/projectviewstate.cpp
++++ b/src/projectscene/internal/projectviewstate.cpp
+@@ -10,6 +10,7 @@
+ #include <QEvent>
+ #include <QKeyEvent>
+ 
++#include "framework/global/settings.h"
+ #include "framework/global/types/retval.h"
+ #include "framework/global/async/async.h"
+ 
+@@ -288,8 +289,24 @@ void ProjectViewState::init(const std::shared_ptr<au3::IAu3Project>& project)
+     subscribeToRecordingForFit(); // Listening Tree
+ }
+ 
++//! Listening Tree: the height the user last gave an audio track by dragging its bottom edge.
++//! New audio tracks get it too (in every project and window, and after a restart), so a chosen
++//! height stays until a track is dragged again. 0 = never set: new tracks fill the view.
++static const muse::Settings::Key LT_TRACK_HEIGHT("projectscene", "projectscene/listeningTreeTrackHeight");
++
++static int rememberedTrackHeight()
++{
++    muse::settings()->setDefaultValue(LT_TRACK_HEIGHT, muse::Val(0));
++    return muse::settings()->value(LT_TRACK_HEIGHT).toInt();
++}
++
+ int ProjectViewState::newAudioTrackHeight() const
+ {
++    const int remembered = rememberedTrackHeight();
++    if (remembered > 0) {
++        return std::max(remembered, TRACK_MIN_HEIGHT);
++    }
++
+     //! NOTE the horizontal scrollbar overlaps the bottom of the track area when it shows
+     constexpr int SCROLLBAR_ALLOWANCE = 14;
+     return std::max(TRACK_DEFAULT_HEIGHT, m_tracksViewportHeight - SCROLLBAR_ALLOWANCE);
+@@ -637,6 +654,14 @@ void ProjectViewState::changeTrackHeight(const trackedit::TrackId& trackId, int
+             au3::TrackHeightAttachment::Get(track).SetHeight(newHeight);
+         }
+     }
++
++    // Listening Tree: remember it for new audio tracks
++    if (const trackedit::ITrackeditProjectPtr trackeditPrj = globalContext()->currentTrackeditProject()) {
++        const std::optional<trackedit::Track> track = trackeditPrj->track(trackId);
++        if (track && track->type != trackedit::TrackType::Label) {
++            muse::settings()->setSharedValue(LT_TRACK_HEIGHT, muse::Val(newHeight));
++        }
++    }
+ }
+ 
+ void ProjectViewState::setTrackHeight(const trackedit::TrackId& trackId, int height)

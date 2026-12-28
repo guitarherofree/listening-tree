@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 18:30:11 -0500
+Subject: [PATCH] Listening Tree: notes on highlights
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The highlight tab's menu has a field for a note. A note shows in a small box
+while the mouse is over the highlight, and the tab shows ✎ instead of ▾. Notes
+are saved with the highlight (percent-encoded after the colour in
+lt_highlights; highlights saved without one still load), kept when a highlight
+is trimmed, and can be undone.
+
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.cpp b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+index 8171af50c84394b8df157b0d05f9be294a55f2a7..bea026d0ff536cff7e5fd1564d4954fb4f95e29d 100644
+--- a/src/projectscene/internal/au3/trackhighlightsattachment.cpp
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+@@ -15,9 +15,58 @@ static const AttachedTrackObjects::RegisteredFactory keyTrackHighlights{
+     [](Au3Track& track) -> std::shared_ptr<TrackHighlightsAttachment> { return std::make_shared<TrackHighlightsAttachment>(track); }
+ };
+ 
+-//! "start:end:color;start:end:color", times in seconds with a '.' decimal point
++//! "start:end:color;start:end:color:note", times in seconds with a '.' decimal point. The note
++//! is optional and percent-encoded (UTF-8), so it never contains ':' or ';'.
+ static constexpr auto HighlightsAttr = "lt_highlights";
+ 
++static std::string encodeNote(const std::string& note)
++{
++    static const char* hex = "0123456789ABCDEF";
++    std::string out;
++    for (unsigned char c : note) {
++        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_'
++            || c == '.' || c == ',' || c == '!' || c == '?') {
++            out += static_cast<char>(c);
++        } else {
++            out += '%';
++            out += hex[c >> 4];
++            out += hex[c & 0x0F];
++        }
++    }
++    return out;
++}
++
++static std::string decodeNote(const std::string& text)
++{
++    auto hexValue = [](char c) -> int {
++        if (c >= '0' && c <= '9') {
++            return c - '0';
++        }
++        if (c >= 'A' && c <= 'F') {
++            return c - 'A' + 10;
++        }
++        if (c >= 'a' && c <= 'f') {
++            return c - 'a' + 10;
++        }
++        return -1;
++    };
++
++    std::string out;
++    for (size_t i = 0; i < text.size(); ++i) {
++        if (text[i] == '%' && i + 2 < text.size()) {
++            const int hi = hexValue(text[i + 1]);
++            const int lo = hexValue(text[i + 2]);
++            if (hi >= 0 && lo >= 0) {
++                out += static_cast<char>((hi << 4) | lo);
++                i += 2;
++                continue;
++            }
++        }
++        out += text[i];
++    }
++    return out;
++}
++
+ static std::string serialize(const std::vector<TrackHighlight>& highlights)
+ {
+     std::ostringstream out;
+@@ -31,6 +80,9 @@ static std::string serialize(const std::vector<TrackHighlight>& highlights)
+         }
+         first = false;
+         out << h.start << ':' << h.end << ':' << h.color;
++        if (!h.note.empty()) {
++            out << ':' << encodeNote(h.note);
++        }
+     }
+ 
+     return out.str();
+@@ -52,7 +104,13 @@ static std::vector<TrackHighlight> deserialize(const std::string& text)
+         if (!(in >> h.start >> sep1 >> h.end >> sep2) || sep1 != ':' || sep2 != ':') {
+             continue;
+         }
+-        std::getline(in, h.color);
++        std::string rest;
++        std::getline(in, rest);
++        const size_t noteSep = rest.find(':');
++        h.color = rest.substr(0, noteSep);
++        if (noteSep != std::string::npos) {
++            h.note = decodeNote(rest.substr(noteSep + 1));
++        }
+         if (h.color.empty() || h.end <= h.start) {
+             continue;
+         }
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.h b/src/projectscene/internal/au3/trackhighlightsattachment.h
+index c1cd1ce9837286c2afbfcdf5adb29242d184ebee..e2292b6fae1ad9d9c58abab63dacf44be4312d84 100644
+--- a/src/projectscene/internal/au3/trackhighlightsattachment.h
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.h
+@@ -18,6 +18,7 @@ struct TrackHighlight {
+     double start = 0.0;
+     double end = 0.0;
+     std::string color; //!< a colour name the view knows: "pink", "yellow" or "orange"
++    std::string note; //!< optional text, shown when the mouse is over the highlight
+ };
+ 
+ //! Listening Tree: the highlights of one track. They are saved with the track in the project
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index e8ba063642002b8bf1f75eafbd5a5d4980876975..d102e5d59816a573ce59751f070d52c6792e9fe5 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -165,7 +165,8 @@ Item {
+     }
+ 
+     // Listening Tree: coloured highlights over the track, each with a tab at its top left that
+-    // opens a small row to change its colour or remove it
++    // opens a small row to change its colour or remove it, and a field for a note. A note shows
++    // while the mouse is over the highlight; its tab then shows ✎ instead of ▾.
+     Repeater {
+         model: root.highlightsModel.highlights
+ 
+@@ -185,7 +186,11 @@ Item {
+ 
+             x: startX
+             width: Math.max(1, endX - startX)
+-            z: 3
++            z: menuOpen || highlightHover.hovered ? 4 : 3
++
++            HoverHandler {
++                id: highlightHover
++            }
+ 
+             Rectangle {
+                 anchors.fill: parent
+@@ -207,7 +212,7 @@ Item {
+ 
+                 StyledTextLabel {
+                     anchors.centerIn: parent
+-                    text: "▾"
++                    text: highlightItem.modelData.note !== "" ? "✎" : "▾"
+                     color: "#000000"
+                     font.pixelSize: 10
+                 }
+@@ -225,14 +230,42 @@ Item {
+                 }
+             }
+ 
++            Rectangle {
++                id: highlightNoteBubble
++
++                anchors.top: highlightTab.bottom
++                anchors.topMargin: 2
++
++                width: highlightNoteText.width + 12
++                height: highlightNoteText.height + 8
++                radius: 4
++
++                visible: highlightHover.hovered && !highlightItem.menuOpen && highlightItem.modelData.note !== ""
++                color: ui.theme.backgroundPrimaryColor
++                border.color: root.highlightColor(highlightItem.modelData.color)
++                border.width: 2
++
++                StyledTextLabel {
++                    id: highlightNoteText
++
++                    anchors.centerIn: parent
++                    width: Math.min(implicitWidth, 260)
++
++                    text: highlightItem.modelData.note
++                    wrapMode: Text.Wrap
++                    elide: Text.ElideNone
++                    horizontalAlignment: Text.AlignLeft
++                }
++            }
++
+             Rectangle {
+                 id: highlightMenu
+ 
+                 anchors.top: highlightTab.bottom
+                 anchors.topMargin: 2
+ 
+-                width: highlightMenuRow.width + 8
+-                height: highlightMenuRow.height + 8
++                width: highlightMenuColumn.width + 8
++                height: highlightMenuColumn.height + 8
+                 radius: 4
+ 
+                 visible: highlightItem.menuOpen
+@@ -240,29 +273,65 @@ Item {
+                 border.color: ui.theme.strokeColor
+                 border.width: 1
+ 
+-                Row {
+-                    id: highlightMenuRow
++                Column {
++                    id: highlightMenuColumn
+ 
+                     anchors.centerIn: parent
+                     spacing: 4
+ 
+-                    Repeater {
+-                        model: root.highlightColorNames
++                    Row {
++                        id: highlightMenuRow
++
++                        spacing: 4
++
++                        Repeater {
++                            model: root.highlightColorNames
++
++                            delegate: Rectangle {
++                                required property string modelData
++
++                                width: 18
++                                height: 18
++                                radius: 3
++
++                                color: root.highlightColor(modelData)
++                                border.color: colorMouseArea.containsMouse || modelData === highlightItem.modelData.color
++                                              ? ui.theme.fontPrimaryColor : "transparent"
++                                border.width: 2
++
++                                MouseArea {
++                                    id: colorMouseArea
++
++                                    anchors.fill: parent
++                                    hoverEnabled: true
++                                    cursorShape: Qt.PointingHandCursor
+ 
+-                        delegate: Rectangle {
+-                            required property string modelData
++                                    onClicked: {
++                                        highlightItem.menuOpen = false
++                                        root.highlightsModel.setHighlightColor(highlightItem.modelData.index, parent.modelData)
++                                    }
++                                }
++                            }
++                        }
+ 
++                        // Remove the highlight
++                        Rectangle {
+                             width: 18
+                             height: 18
+                             radius: 3
+ 
+-                            color: root.highlightColor(modelData)
+-                            border.color: colorMouseArea.containsMouse || modelData === highlightItem.modelData.color
+-                                          ? ui.theme.fontPrimaryColor : "transparent"
+-                            border.width: 2
++                            color: "transparent"
++                            border.color: removeMouseArea.containsMouse ? ui.theme.fontPrimaryColor : ui.theme.strokeColor
++                            border.width: 1
++
++                            StyledTextLabel {
++                                anchors.centerIn: parent
++                                text: "✕"
++                                font.pixelSize: 11
++                            }
+ 
+                             MouseArea {
+-                                id: colorMouseArea
++                                id: removeMouseArea
+ 
+                                 anchors.fill: parent
+                                 hoverEnabled: true
+@@ -270,39 +339,28 @@ Item {
+ 
+                                 onClicked: {
+                                     highlightItem.menuOpen = false
+-                                    root.highlightsModel.setHighlightColor(highlightItem.modelData.index, parent.modelData)
++                                    root.highlightsModel.removeHighlight(highlightItem.modelData.index)
+                                 }
+                             }
+                         }
+                     }
+ 
+-                    // Remove the highlight
+-                    Rectangle {
+-                        width: 18
+-                        height: 18
+-                        radius: 3
++                    TextInputField {
++                        width: 200
+ 
+-                        color: "transparent"
+-                        border.color: removeMouseArea.containsMouse ? ui.theme.fontPrimaryColor : ui.theme.strokeColor
+-                        border.width: 1
++                        currentText: highlightItem.modelData.note
++                        hint: qsTrc("projectscene", "Note (shows when you hover)")
+ 
+-                        StyledTextLabel {
+-                            anchors.centerIn: parent
+-                            text: "✕"
+-                            font.pixelSize: 11
++                        onTextEditingFinished: function (newTextValue) {
++                            root.highlightsModel.setHighlightNote(highlightItem.modelData.index, newTextValue)
+                         }
+ 
+-                        MouseArea {
+-                            id: removeMouseArea
+-
+-                            anchors.fill: parent
+-                            hoverEnabled: true
+-                            cursorShape: Qt.PointingHandCursor
++                        onAccepted: {
++                            highlightItem.menuOpen = false
++                        }
+ 
+-                            onClicked: {
+-                                highlightItem.menuOpen = false
+-                                root.highlightsModel.removeHighlight(highlightItem.modelData.index)
+-                            }
++                        onEscaped: {
++                            highlightItem.menuOpen = false
+                         }
+                     }
+                 }
+diff --git a/src/projectscene/view/tracksitemsview/highlightcontroller.cpp b/src/projectscene/view/tracksitemsview/highlightcontroller.cpp
+index 2932522d0e6629dae16faca772b2c5bc0d63cb70..de7e4019689326eb2ef8e1f91d328e7b2aad3818 100644
+--- a/src/projectscene/view/tracksitemsview/highlightcontroller.cpp
++++ b/src/projectscene/view/tracksitemsview/highlightcontroller.cpp
+@@ -77,13 +77,22 @@ void HighlightController::applyColor(const QString& color)
+                 continue;
+             }
+             if (h.start < start) {
+-                highlights.push_back({ h.start, start, h.color });
++                au3::TrackHighlight left = h;
++                left.end = start;
++                highlights.push_back(left);
+             }
+             if (h.end > end) {
+-                highlights.push_back({ end, h.end, h.color });
++                au3::TrackHighlight right = h;
++                right.start = end;
++                highlights.push_back(right);
+             }
+         }
+-        highlights.push_back({ start, end, color.toStdString() });
++
++        au3::TrackHighlight added;
++        added.start = start;
++        added.end = end;
++        added.color = color.toStdString();
++        highlights.push_back(added);
+ 
+         std::sort(highlights.begin(), highlights.end(), [](const au3::TrackHighlight& a, const au3::TrackHighlight& b) {
+             return a.start < b.start;
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+index 8f452d3ec874a30ed238c2939e696d672e50b091..716c5d7235d39b9aa2e6564335470c7e1c943d21 100644
+--- a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+@@ -89,6 +89,7 @@ void TrackHighlightsModel::reload()
+             item["start"] = highlights[i].start;
+             item["end"] = highlights[i].end;
+             item["color"] = QString::fromStdString(highlights[i].color);
++            item["note"] = QString::fromStdString(highlights[i].note);
+             item["index"] = static_cast<int>(i);
+             list << item;
+         }
+@@ -122,6 +123,28 @@ void TrackHighlightsModel::setHighlightColor(int index, const QString& color)
+     reload();
+ }
+ 
++void TrackHighlightsModel::setHighlightNote(int index, const QString& note)
++{
++    au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
++    if (!attachment || index < 0 || index >= static_cast<int>(attachment->highlights().size())) {
++        return;
++    }
++
++    const std::string newNote = note.trimmed().toStdString();
++
++    std::vector<au3::TrackHighlight> highlights = attachment->highlights();
++    if (highlights[index].note == newNote) {
++        return;
++    }
++
++    highlights[index].note = newNote;
++    attachment->setHighlights(highlights);
++
++    projectHistory()->pushHistoryState(muse::trc("projectscene", "Edited highlight note"),
++                                       muse::trc("projectscene", "Highlight note"));
++    reload();
++}
++
+ void TrackHighlightsModel::removeHighlight(int index)
+ {
+     au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+index f595965a0d929306b105f073822dac1bb2a03376..aaddc3742a8e2e1f5c2ed1ec16feb23b47d456b3 100644
+--- a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+@@ -17,7 +17,7 @@
+ 
+ namespace au::projectscene {
+ //! Listening Tree: the coloured highlights of one track, for the track view. Each entry of
+-//! `highlights` is { start, end, color, index } (times in seconds).
++//! `highlights` is { start, end, color, note, index } (times in seconds).
+ class TrackHighlightsModel : public QObject, public muse::async::Asyncable, public muse::Contextable
+ {
+     Q_OBJECT
+@@ -39,6 +39,7 @@ public:
+     QVariantList highlights() const;
+ 
+     Q_INVOKABLE void setHighlightColor(int index, const QString& color);
++    Q_INVOKABLE void setHighlightNote(int index, const QString& note);
+     Q_INVOKABLE void removeHighlight(int index);
+ 
+ signals:
