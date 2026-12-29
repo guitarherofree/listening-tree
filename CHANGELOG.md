@@ -19,6 +19,8 @@ lists, **bold** and links show up nicely in the app.
 - New tracks that fill the window leave a little room below them, so their edge isn't right
   against the scrollbar.
 - Pinned previews no longer cover the last track's bottom edge.
+- R records again in every window. With a second window open (or one opened earlier with N),
+  R could be taken by the other window and seem to do nothing.
 
 ## [0.21.0] - 2026-12-29
 

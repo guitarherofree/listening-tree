@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Tue, 29 Dec 2026 14:27:29 -0500
+Subject: [PATCH] Listening Tree: R is handled by the focused window
+
+Each window's record controller installs an application-wide R filter. The most
+recently installed one saw R first and took it for its own window, so with a
+second window open (or one left behind by a closed window) R in the other window
+did nothing there. Now a filter only takes R when its own main window is the
+focused window and has a project; otherwise R goes to the normal shortcut,
+which records on the press. A window's filter is removed when it closes.
+
+diff --git a/src/record/internal/holdrecordkeyfilter.cpp b/src/record/internal/holdrecordkeyfilter.cpp
+index ce293f7dc4d3ba08f1a4fb6c5f983f4fa562613a..89d5d14c018ba796668a6c18cc94f92424527d41 100644
+--- a/src/record/internal/holdrecordkeyfilter.cpp
++++ b/src/record/internal/holdrecordkeyfilter.cpp
+@@ -71,6 +71,11 @@ bool HoldRecordKeyFilter::eventFilter(QObject* watched, QEvent* event)
+             break;
+         }
+ 
++        // With several windows each has a filter; only the focused window's one takes R
++        if (m_callbacks.ownsFocusedWindow && !m_callbacks.ownsFocusedWindow()) {
++            break;
++        }
++
+         if (m_state == State::Idle) {
+             m_state = State::Taken;
+         }
+diff --git a/src/record/internal/holdrecordkeyfilter.h b/src/record/internal/holdrecordkeyfilter.h
+index 80df09e141ca1c6bd1f389d29f4dc7ddf4c1ebb6..3538591792fdfd535a2dcbac7c6475aa3ca07296 100644
+--- a/src/record/internal/holdrecordkeyfilter.h
++++ b/src/record/internal/holdrecordkeyfilter.h
+@@ -19,6 +19,9 @@ class HoldRecordKeyFilter : public QObject
+ {
+ public:
+     struct Callbacks {
++        //! true when R in the focused window is this filter's to handle (its own window, with a
++        //! project open). Otherwise R is left to the normal shortcut, which records on the press.
++        std::function<bool()> ownsFocusedWindow;
+         std::function<bool()> actOnPress;  //!< true: act on the press itself (e.g. while recording)
+         std::function<void()> onPress;
+         std::function<void()> onShortPress;
+diff --git a/src/record/internal/recordcontroller.cpp b/src/record/internal/recordcontroller.cpp
+index 4c3ef958cd28d0fe6251ce5d6a6362ff66ad7f0d..070d421dfef9fc56711a716f326ca1080e517a59 100644
+--- a/src/record/internal/recordcontroller.cpp
++++ b/src/record/internal/recordcontroller.cpp
+@@ -9,6 +9,8 @@
+ #include <cmath>
+ 
+ #include <QCoreApplication>
++#include <QGuiApplication>
++#include <QWindow>
+ 
+ using namespace muse;
+ using namespace au::record;
+@@ -41,6 +43,11 @@ void RecordController::init()
+     // 3 seconds it starts an overdub instead
+     if (QCoreApplication::instance()) {
+         HoldRecordKeyFilter::Callbacks callbacks;
++        callbacks.ownsFocusedWindow = [this]() {
++            const QWindow* window = mainWindow() ? mainWindow()->qWindow() : nullptr;
++            return window && window == QGuiApplication::focusWindow()
++                   && globalContext()->currentProject() != nullptr;
++        };
+         callbacks.actOnPress = [this]() { return isRecording(); };
+         callbacks.onPress = [this]() { toggleRecord(); };
+         callbacks.onShortPress = [this]() {
+@@ -81,6 +88,7 @@ void RecordController::init()
+ 
+ void RecordController::deinit()
+ {
++    m_recordKeyFilter.reset(); // Listening Tree: a closed window's filter stops taking R
+ }
+ 
+ bool RecordController::isRecordAllowed() const
+diff --git a/src/record/internal/recordcontroller.h b/src/record/internal/recordcontroller.h
+index b25582d1233b172677ad82da76c737d2d65546d3..902be7d4ac2d4d88a086e2eaac0aaaa144bd93e7 100644
+--- a/src/record/internal/recordcontroller.h
++++ b/src/record/internal/recordcontroller.h
+@@ -10,6 +10,7 @@
+ #include "framework/actions/actionable.h"
+ #include "framework/actions/iactionsdispatcher.h"
+ #include "framework/interactive/iinteractive.h"
++#include "framework/ui/imainwindow.h"
+ 
+ #include "context/iglobalcontext.h"
+ #include "playback/iplaybackcontroller.h"
+@@ -36,6 +37,7 @@ class RecordController : public IRecordController, public muse::actions::Actiona
+     muse::ContextInject<muse::actions::IActionsDispatcher> dispatcher{ this };
+     muse::ContextInject<au::context::IGlobalContext> globalContext{ this };
+     muse::ContextInject<muse::IInteractive> interactive{ this };
++    muse::ContextInject<muse::ui::IMainWindow> mainWindow{ this }; // Listening Tree: R in this window
+     muse::ContextInject<IRecord> record{ this };
+     muse::ContextInject<playback::IPlaybackController> playbackController{ this };
+     muse::ContextInject<trackedit::ISelectionController> selectionController{ this };
