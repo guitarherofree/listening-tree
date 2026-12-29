@@ -10,6 +10,20 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-29
+
+### Added
+- Pin a highlight below the tracks: open its tab and tick "Pin below the tracks". Pinned
+  highlights show as small previews (a mini waveform, the note or the times) in the space under
+  the last track. Clicking one selects that section, moves the playhead to its start and scrolls
+  to it; ✕ on a preview unpins it.
+
+### Fixed
+- A new project no longer looks blank: the dark track canvas fills the area until the first
+  track is recorded.
+- A track's bottom edge is easier to grab: the zone now reaches a little below the track.
+- The line that follows the mouse also shows over the dark canvas.
+
 ## [0.19.0] - 2026-12-28
 
 **Overdubs, merging, notes on highlights, and track heights that stay.**
