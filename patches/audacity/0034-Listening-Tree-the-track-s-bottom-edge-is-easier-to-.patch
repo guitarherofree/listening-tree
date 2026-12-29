@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Tue, 29 Dec 2026 14:34:34 -0500
+Subject: [PATCH] Listening Tree: the track's bottom edge is easier to grab
+
+The grab zone covers the bottom 8 px of a track and 6 px below it, and shows a
+line with a grip in the middle while the mouse is on it. The height follows the
+mouse from where the drag began (global position), so the edge stays under the
+pointer, and the drag can't be taken over by another item. New tracks that fill
+the view leave 14 px more below them, clear of the horizontal scrollbar.
+
+diff --git a/src/projectscene/internal/projectviewstate.cpp b/src/projectscene/internal/projectviewstate.cpp
+index d4ca9dde55fa034f930c329a2ee33cfa93f3a63e..4e2e5f185248f799b13231d963401d340b64788c 100644
+--- a/src/projectscene/internal/projectviewstate.cpp
++++ b/src/projectscene/internal/projectviewstate.cpp
+@@ -307,8 +307,9 @@ int ProjectViewState::newAudioTrackHeight() const
+         return std::max(remembered, TRACK_MIN_HEIGHT);
+     }
+ 
+-    //! NOTE the horizontal scrollbar overlaps the bottom of the track area when it shows
+-    constexpr int SCROLLBAR_ALLOWANCE = 14;
++    //! NOTE the horizontal scrollbar overlaps the bottom of the track area when it shows.
++    //! Listening Tree: leave a further 14 px under the track, so its bottom edge is easy to grab
++    constexpr int SCROLLBAR_ALLOWANCE = 28;
+     return std::max(TRACK_DEFAULT_HEIGHT, m_tracksViewportHeight - SCROLLBAR_ALLOWANCE);
+ }
+ 
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index e8ba063642002b8bf1f75eafbd5a5d4980876975..361984c932a019e037ac47bff5a336fd5fb3bfc1 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -334,8 +334,10 @@ Item {
+         opacity: 0.05
+     }
+ 
+-    // Listening Tree: drag the track's bottom edge to make it shorter or taller. The grab zone is
+-    // 8 px tall and shows a line while the mouse is on it or dragging; the space below the last
++    // Listening Tree: drag the track's bottom edge to make it shorter or taller. The grab zone
++    // covers the bottom 8 px of the track and 6 px below it. While the mouse is on it, a line
++    // marks the edge and a grip shows in the middle. The height follows the mouse from where the
++    // drag began (not step by step), so it stays under the pointer; the space below the last
+     // track grows as it gets shorter.
+     MouseArea {
+         id: dragArea
+@@ -343,18 +345,29 @@ Item {
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+-        height: 8
++        anchors.bottomMargin: -6
++        height: 14
+         z: 5
+ 
+         hoverEnabled: true
++        preventStealing: true
+         cursorShape: Qt.SizeVerCursor
+ 
+         visible: !root.selectionInProgress && !root.selectionEditInProgress && !root.verticalSelectionEditInProgress
+ 
+-        property real pressY: 0
++        property real pressGlobalY: 0
++        property int pressHeight: 0
++        property int maxHeight: 0
+ 
+         onPressed: function (mouse) {
+-            pressY = mouse.y
++            pressGlobalY = mapToGlobal(mouse.x, mouse.y).y
++            pressHeight = trackViewState.trackHeight
++
++            // the edge may go no closer than 10 px to the bottom of the view
++            const edgeOffset = height + anchors.bottomMargin
++            const edgeInView = mapToItem(container, 0, edgeOffset).y - container.y
++            maxHeight = pressHeight + Math.max(0, container.height - 10 - edgeInView)
++
+             root.interactionStarted()
+         }
+ 
+@@ -363,16 +376,11 @@ Item {
+                 return
+             }
+ 
+-            const resizeVerticalMargin = 10
+             mouse.accepted = true
+ 
+-            const currentY = mapToItem(container, 0, 0).y - container.y
+-
+-            const maxPosition = container.height - resizeVerticalMargin - height
+-            const minPosition = resizeVerticalMargin
+-            const newPosition = Math.max(Math.min(currentY + mouse.y - pressY, maxPosition), minPosition)
+-
+-            const delta = newPosition - currentY
++            const moved = mapToGlobal(mouse.x, mouse.y).y - pressGlobalY
++            const target = Math.round(Math.min(pressHeight + moved, maxHeight))
++            const delta = target - trackViewState.trackHeight
+             if (delta !== 0) {
+                 trackViewState.changeTrackHeight(delta)
+             }
+@@ -381,17 +389,31 @@ Item {
+         onReleased: {
+             root.interactionEnded()
+         }
++
++        onCanceled: {
++            root.interactionEnded()
++        }
+     }
+ 
+     Rectangle {
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+-        height: 2
++        height: dragArea.pressed ? 3 : 2
+         z: dragArea.z
+ 
+         color: ui.theme.accentColor
+         visible: dragArea.visible && (dragArea.containsMouse || dragArea.pressed)
++
++        // grip
++        Rectangle {
++            anchors.horizontalCenter: parent.horizontalCenter
++            anchors.verticalCenter: parent.verticalCenter
++            width: 36
++            height: 6
++            radius: 3
++            color: ui.theme.accentColor
++        }
+     }
+ 
+     Rectangle {

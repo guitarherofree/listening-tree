@@ -12,15 +12,18 @@ lists, **bold** and links show up nicely in the app.
 
 ## [0.22.0] - 2026-12-29
 
-### Fixed
-- A track's bottom edge is easier to grab: the zone is bigger (it reaches 6 px below the
-  track), a line and a grip show when the mouse is on it, and the edge stays under the mouse
-  while dragging.
-- New tracks that fill the window leave a little room below them, so their edge isn't right
-  against the scrollbar.
-- Pinned previews no longer cover the last track's bottom edge.
-- R records again in every window. With a second window open (or one opened earlier with N),
-  R could be taken by the other window and seem to do nothing.
+Back to 0.18.0, plus the resizing work. Everything else from 0.19.0–0.21.0 is taken out.
+
+### Kept
+- A track's height, once dragged, is used for new tracks too, until you drag one again.
+- The bottom edge is easier to grab: a bigger zone (it reaches 6 px below the track), a line
+  and a grip while the mouse is on it, and the edge stays under the mouse while dragging.
+- New tracks that fill the window leave a little room below them, clear of the scrollbar.
+
+### Removed (back to 0.18.0 behaviour)
+- Notes on highlights, hold-R overdub (R records on the press again), Merge, pinned previews,
+  the dark canvas in an empty project, the arrow-key change, and switching to the dark theme.
+  A theme already chosen stays, and can be changed in Preferences › Appearance.
 
 ## [0.21.0] - 2026-12-29
 
