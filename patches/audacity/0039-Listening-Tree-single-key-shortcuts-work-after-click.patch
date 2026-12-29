@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 21:15:25 -0500
+Subject: [PATCH] Listening Tree: single-key shortcuts work after clicking a
+ toolbar control
+
+The project counts as focused for shortcuts unless a popup or dialog (an
+exclusive navigation section) is active. So the arrow keys zoom and move the
+playhead after a click on a toolbar button or dropdown, and before any click,
+instead of being taken by keyboard navigation.
+
+diff --git a/src/context/internal/uicontextresolver.cpp b/src/context/internal/uicontextresolver.cpp
+index 00bec2558ffd4663000b27aafb421ee3d0e020bd..3c49e9f2a8f91fc9fd962deb19197ff1ec1299d4 100644
+--- a/src/context/internal/uicontextresolver.cpp
++++ b/src/context/internal/uicontextresolver.cpp
+@@ -107,6 +107,13 @@ muse::ui::UiContext UiContextResolver::resolveUiContext() const
+             }
+         }
+ 
++        //! Listening Tree: the single-key shortcuts (↑/↓ zoom, ←/→ move the playhead, …) keep
++        //! working after a click on a toolbar button or dropdown, and before any click at all.
++        //! Only a popup or a dialog (an exclusive section) takes the arrow keys for navigation.
++        if (!activeSection || activeSection->type() != muse::ui::INavigationSection::Type::Exclusive) {
++            return context::UiCtxProjectFocused;
++        }
++
+         return context::UiCtxProjectOpened;
+     }
+ 

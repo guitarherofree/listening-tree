@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 21:15:25 -0500
+Subject: [PATCH] Listening Tree: dark theme by default
+
+The default theme is Dark, and on the first start of a version with this the
+current theme is set to Dark once (follow-system off). A theme chosen later in
+Preferences > Appearance sticks.
+
+diff --git a/framework/ui/internal/uiconfiguration.cpp b/framework/ui/internal/uiconfiguration.cpp
+index 9db8028dba68e983d92c670daac826e88b519a44..bb46662d99636d4c0edf441b239c2d4648884f30 100644
+--- a/framework/ui/internal/uiconfiguration.cpp
++++ b/framework/ui/internal/uiconfiguration.cpp
+@@ -90,7 +90,7 @@ void UiConfiguration::init()
+ {
+     m_config = ConfigReader::read(":/configs/ui.cfg");
+ 
+-    settings()->setDefaultValue(UI_CURRENT_THEME_CODE_KEY, Val(LIGHT_THEME_CODE));
++    settings()->setDefaultValue(UI_CURRENT_THEME_CODE_KEY, Val(DARK_THEME_CODE)); // Listening Tree: dark by default
+     settings()->setDefaultValue(UI_CUSTOM_COLORS_KEY, Val(readLegacyCustomColors()));
+     settings()->setDefaultValue(UI_FOLLOW_SYSTEM_THEME_KEY, Val(false));
+     settings()->setDefaultValue(UI_FONT_FAMILY_KEY, Val(defaultFontFamily()));
+@@ -102,6 +102,16 @@ void UiConfiguration::init()
+     settings()->setDefaultValue(UI_MUSICAL_TEXT_FONT_SIZE_KEY, Val(defaultFontSize()));
+     settings()->setDefaultValue(UI_THEMES_KEY, Val(""));
+ 
++    // Listening Tree: the dark theme, set once (on the first start of a version with this); a
++    // theme chosen later in Preferences › Appearance sticks
++    static const Settings::Key LT_DARK_THEME_APPLIED_KEY("ui", "ui/application/listeningTreeDarkThemeApplied");
++    settings()->setDefaultValue(LT_DARK_THEME_APPLIED_KEY, Val(false));
++    if (!settings()->value(LT_DARK_THEME_APPLIED_KEY).toBool()) {
++        settings()->setLocalValue(UI_CURRENT_THEME_CODE_KEY, Val(DARK_THEME_CODE));
++        settings()->setLocalValue(UI_FOLLOW_SYSTEM_THEME_KEY, Val(false));
++        settings()->setLocalValue(LT_DARK_THEME_APPLIED_KEY, Val(true));
++    }
++
+     settings()->valueChanged(UI_THEMES_KEY).onReceive(this, [this](const Val&) {
+         updateThemes();
+         notifyAboutCurrentThemeChanged();

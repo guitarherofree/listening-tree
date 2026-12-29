@@ -10,6 +10,17 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-29
+
+### Changed
+- Dark theme, like Audacity 3's: it is switched on once when this version first starts. A
+  theme picked later in Preferences › Appearance stays.
+
+### Fixed
+- ↑/↓ zoom (and ←/→ move the playhead) again after clicking a toolbar button or dropdown,
+  and right after the app opens, without clicking the tracks first. Only an open menu,
+  dropdown list or dialog takes the arrow keys.
+
 ## [0.20.0] - 2026-12-29
 
 ### Added
