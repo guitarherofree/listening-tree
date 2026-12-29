@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Tue, 29 Dec 2026 13:32:33 -0500
+Subject: [PATCH] Listening Tree: the track's bottom edge is easier to grab
+
+The grab zone covers the bottom 8 px of a track and 6 px below it, and shows a
+line with a grip in the middle while the mouse is on it. The height follows the
+mouse from where the drag began (global position), so the edge stays under the
+pointer, and the drag can't be taken over by another item. New tracks that fill
+the view leave 14 px more below them, clear of the horizontal scrollbar. The
+pinned-preview strip no longer covers the last track's bottom edge.
+
+diff --git a/src/projectscene/internal/projectviewstate.cpp b/src/projectscene/internal/projectviewstate.cpp
+index d4ca9dde55fa034f930c329a2ee33cfa93f3a63e..4e2e5f185248f799b13231d963401d340b64788c 100644
+--- a/src/projectscene/internal/projectviewstate.cpp
++++ b/src/projectscene/internal/projectviewstate.cpp
+@@ -307,8 +307,9 @@ int ProjectViewState::newAudioTrackHeight() const
+         return std::max(remembered, TRACK_MIN_HEIGHT);
+     }
+ 
+-    //! NOTE the horizontal scrollbar overlaps the bottom of the track area when it shows
+-    constexpr int SCROLLBAR_ALLOWANCE = 14;
++    //! NOTE the horizontal scrollbar overlaps the bottom of the track area when it shows.
++    //! Listening Tree: leave a further 14 px under the track, so its bottom edge is easy to grab
++    constexpr int SCROLLBAR_ALLOWANCE = 28;
+     return std::max(TRACK_DEFAULT_HEIGHT, m_tracksViewportHeight - SCROLLBAR_ALLOWANCE);
+ }
+ 
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index 5cafa7096412883f8b34f7116faf32c5e9f61fe8..a9e403e6030aa4d74feaf14def8cf1c83831717c 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -405,27 +405,39 @@ Item {
+     }
+ 
+     // Listening Tree: drag the track's bottom edge to make it shorter or taller. The grab zone
+-    // covers the bottom 8 px of the track and 3 px below it, and shows a line while the mouse is
+-    // on it or dragging; the space below the last track grows as it gets shorter.
++    // covers the bottom 8 px of the track and 6 px below it. While the mouse is on it, a line
++    // marks the edge and a grip shows in the middle. The height follows the mouse from where the
++    // drag began (not step by step), so it stays under the pointer; the space below the last
++    // track grows as it gets shorter.
+     MouseArea {
+         id: dragArea
+ 
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+-        anchors.bottomMargin: -3
+-        height: 11
++        anchors.bottomMargin: -6
++        height: 14
+         z: 5
+ 
+         hoverEnabled: true
++        preventStealing: true
+         cursorShape: Qt.SizeVerCursor
+ 
+         visible: !root.selectionInProgress && !root.selectionEditInProgress && !root.verticalSelectionEditInProgress
+ 
+-        property real pressY: 0
++        property real pressGlobalY: 0
++        property int pressHeight: 0
++        property int maxHeight: 0
+ 
+         onPressed: function (mouse) {
+-            pressY = mouse.y
++            pressGlobalY = mapToGlobal(mouse.x, mouse.y).y
++            pressHeight = trackViewState.trackHeight
++
++            // the edge may go no closer than 10 px to the bottom of the view
++            const edgeOffset = height + anchors.bottomMargin
++            const edgeInView = mapToItem(container, 0, edgeOffset).y - container.y
++            maxHeight = pressHeight + Math.max(0, container.height - 10 - edgeInView)
++
+             root.interactionStarted()
+         }
+ 
+@@ -434,18 +446,11 @@ Item {
+                 return
+             }
+ 
+-            const resizeVerticalMargin = 10
+             mouse.accepted = true
+ 
+-            // The track's bottom edge, in the view; it may go no closer than 10 px to the view's edges
+-            const edgeOffset = height + anchors.bottomMargin
+-            const currentEdge = mapToItem(container, 0, edgeOffset).y - container.y
+-
+-            const maxEdge = container.height - resizeVerticalMargin
+-            const minEdge = resizeVerticalMargin + edgeOffset
+-            const newEdge = Math.max(Math.min(currentEdge + mouse.y - pressY, maxEdge), minEdge)
+-
+-            const delta = newEdge - currentEdge
++            const moved = mapToGlobal(mouse.x, mouse.y).y - pressGlobalY
++            const target = Math.round(Math.min(pressHeight + moved, maxHeight))
++            const delta = target - trackViewState.trackHeight
+             if (delta !== 0) {
+                 trackViewState.changeTrackHeight(delta)
+             }
+@@ -454,17 +459,31 @@ Item {
+         onReleased: {
+             root.interactionEnded()
+         }
++
++        onCanceled: {
++            root.interactionEnded()
++        }
+     }
+ 
+     Rectangle {
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
+-        height: 2
++        height: dragArea.pressed ? 3 : 2
+         z: dragArea.z
+ 
+         color: ui.theme.accentColor
+         visible: dragArea.visible && (dragArea.containsMouse || dragArea.pressed)
++
++        // grip
++        Rectangle {
++            anchors.horizontalCenter: parent.horizontalCenter
++            anchors.verticalCenter: parent.verticalCenter
++            width: 36
++            height: 6
++            radius: 3
++            color: ui.theme.accentColor
++        }
+     }
+ 
+     Rectangle {
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+index bffe4ee821ac2a20c70124ad3d8691529207004b..88432f00189d849aa24f202acc5e84237ba2e2a7 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+@@ -1443,16 +1443,18 @@ Rectangle {
+         }
+ 
+         // Listening Tree: pinned highlights, as small previews in the space below the last track.
+-        // When the tracks leave too little room, the strip stays at the bottom of the view, over
+-        // the last track. Clicking a preview goes to that section.
++        // When the tracks leave too little room, the strip sits over the last track, but stays
++        // 24 px above its bottom edge so the edge can still be grabbed (or at the bottom of the
++        // view when the edge is out of sight). Clicking a preview goes to that section.
+         Rectangle {
+             id: pinnedStrip
+ 
+             readonly property real tracksBottom: tracksModel.totalTracksHeight - tracksItemsView.contentY
+             readonly property real lowestY: tracksItemsViewArea.height - 14 - height // above the scrollbar
++            readonly property bool overTracks: tracksBottom > lowestY
+ 
+             x: 0
+-            y: Math.max(0, Math.min(tracksBottom, lowestY))
++            y: overTracks ? Math.max(0, Math.min(lowestY, tracksBottom - 24 - height)) : Math.max(0, tracksBottom)
+             width: parent.width - (tracksModel.isVerticalRulersVisible ? verticalRulerPanelHeader.width : 0)
+             height: 88
+ 

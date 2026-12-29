@@ -10,6 +10,16 @@ lists, **bold** and links show up nicely in the app.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-29
+
+### Fixed
+- A track's bottom edge is easier to grab: the zone is bigger (it reaches 6 px below the
+  track), a line and a grip show when the mouse is on it, and the edge stays under the mouse
+  while dragging.
+- New tracks that fill the window leave a little room below them, so their edge isn't right
+  against the scrollbar.
+- Pinned previews no longer cover the last track's bottom edge.
+
 ## [0.21.0] - 2026-12-29
 
 ### Changed
