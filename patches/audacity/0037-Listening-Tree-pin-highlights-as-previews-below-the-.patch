@@ -1,0 +1,755 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Listening Tree <listening-tree@localhost>
+Date: Mon, 28 Dec 2026 20:29:09 -0500
+Subject: [PATCH] Listening Tree: pin highlights as previews below the tracks
+
+
+diff --git a/src/projectscene/CMakeLists.txt b/src/projectscene/CMakeLists.txt
+index 031a76c7e3a40f23bddbabd9f76d9ffee2a27eec..9d4a3dc44567aa73634276b6eca5738cb2037c94 100644
+--- a/src/projectscene/CMakeLists.txt
++++ b/src/projectscene/CMakeLists.txt
+@@ -144,6 +144,8 @@ set(MODULE_SRC
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackhighlightsmodel.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/highlightcontroller.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/highlightcontroller.h
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/pinnedhighlightsmodel.cpp
++    ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/pinnedhighlightsmodel.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemsmovecontroller.cpp
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackitemsmovecontroller.h
+     ${CMAKE_CURRENT_LIST_DIR}/view/tracksitemsview/trackclipslistmodel.cpp
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.cpp b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+index bea026d0ff536cff7e5fd1564d4954fb4f95e29d..58b4246bfe98df65127cf25a2006052c63b013c7 100644
+--- a/src/projectscene/internal/au3/trackhighlightsattachment.cpp
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.cpp
+@@ -15,8 +15,9 @@ static const AttachedTrackObjects::RegisteredFactory keyTrackHighlights{
+     [](Au3Track& track) -> std::shared_ptr<TrackHighlightsAttachment> { return std::make_shared<TrackHighlightsAttachment>(track); }
+ };
+ 
+-//! "start:end:color;start:end:color:note", times in seconds with a '.' decimal point. The note
+-//! is optional and percent-encoded (UTF-8), so it never contains ':' or ';'.
++//! "start:end:color;start:end:color:note;start:end:color:note:p", times in seconds with a '.'
++//! decimal point. The note is optional and percent-encoded (UTF-8), so it never contains ':' or
++//! ';'. A last field of flags follows the note (which may then be empty): 'p' = pinned.
+ static constexpr auto HighlightsAttr = "lt_highlights";
+ 
+ static std::string encodeNote(const std::string& note)
+@@ -80,9 +81,12 @@ static std::string serialize(const std::vector<TrackHighlight>& highlights)
+         }
+         first = false;
+         out << h.start << ':' << h.end << ':' << h.color;
+-        if (!h.note.empty()) {
++        if (!h.note.empty() || h.pinned) {
+             out << ':' << encodeNote(h.note);
+         }
++        if (h.pinned) {
++            out << ":p";
++        }
+     }
+ 
+     return out.str();
+@@ -109,7 +113,12 @@ static std::vector<TrackHighlight> deserialize(const std::string& text)
+         const size_t noteSep = rest.find(':');
+         h.color = rest.substr(0, noteSep);
+         if (noteSep != std::string::npos) {
+-            h.note = decodeNote(rest.substr(noteSep + 1));
++            const std::string noteAndFlags = rest.substr(noteSep + 1);
++            const size_t flagsSep = noteAndFlags.find(':');
++            h.note = decodeNote(noteAndFlags.substr(0, flagsSep));
++            if (flagsSep != std::string::npos) {
++                h.pinned = noteAndFlags.find('p', flagsSep + 1) != std::string::npos;
++            }
+         }
+         if (h.color.empty() || h.end <= h.start) {
+             continue;
+diff --git a/src/projectscene/internal/au3/trackhighlightsattachment.h b/src/projectscene/internal/au3/trackhighlightsattachment.h
+index e2292b6fae1ad9d9c58abab63dacf44be4312d84..e1d4704cd883768bd8814ed23040e0ec708fe0d1 100644
+--- a/src/projectscene/internal/au3/trackhighlightsattachment.h
++++ b/src/projectscene/internal/au3/trackhighlightsattachment.h
+@@ -19,6 +19,7 @@ struct TrackHighlight {
+     double end = 0.0;
+     std::string color; //!< a colour name the view knows: "pink", "yellow" or "orange"
+     std::string note; //!< optional text, shown when the mouse is over the highlight
++    bool pinned = false; //!< shown as a preview in the strip below the tracks
+ };
+ 
+ //! Listening Tree: the highlights of one track. They are saved with the track in the project
+diff --git a/src/projectscene/projectscenemodule.cpp b/src/projectscene/projectscenemodule.cpp
+index b0b28656bc189a900180491e6fdeccc4786f511c..a35ffe5b5932b20c6c5728d74c3005d6602b02df 100644
+--- a/src/projectscene/projectscenemodule.cpp
++++ b/src/projectscene/projectscenemodule.cpp
+@@ -20,6 +20,7 @@
+ #include "view/common/tracksviewstatemodel.h"
+ #include "view/common/trackviewstatemodel.h"
+ #include "view/tracksitemsview/trackhighlightsmodel.h"
++#include "view/tracksitemsview/pinnedhighlightsmodel.h"
+ #include "internal/trackmergecontroller.h"
+ #include "view/tracksitemsview/highlightcontroller.h"
+ #include "view/common/customcursor.h"
+@@ -148,6 +149,7 @@ void ProjectSceneModule::registerUiTypes()
+     qmlRegisterType<TrackViewStateModel>("Audacity.ProjectScene", 1, 0, "TrackViewStateModel");
+     qmlRegisterType<TrackHighlightsModel>("Audacity.ProjectScene", 1, 0, "TrackHighlightsModel"); // Listening Tree
+     qmlRegisterType<HighlightController>("Audacity.ProjectScene", 1, 0, "HighlightController"); // Listening Tree
++    qmlRegisterType<PinnedHighlightsModel>("Audacity.ProjectScene", 1, 0, "PinnedHighlightsModel"); // Listening Tree
+     qmlRegisterType<CustomCursor>("Audacity.ProjectScene", 1, 0, "CustomCursor");
+     qmlRegisterSingletonType<CustomCursorProvider>("Audacity.ProjectScene", 1, 0, "CustomCursorProvider",
+                                                    [](QQmlEngine*, QJSEngine*) -> QObject* {
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+index d102e5d59816a573ce59751f070d52c6792e9fe5..ea75c43f73fdeb84055423aed91ae97d7cad18cd 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TrackItemsContainer.qml
+@@ -165,8 +165,9 @@ Item {
+     }
+ 
+     // Listening Tree: coloured highlights over the track, each with a tab at its top left that
+-    // opens a small row to change its colour or remove it, and a field for a note. A note shows
+-    // while the mouse is over the highlight; its tab then shows ✎ instead of ▾.
++    // opens a small row to change its colour or remove it, a field for a note and a box to pin it
++    // below the tracks. A note shows while the mouse is over the highlight; its tab then shows ✎
++    // instead of ▾.
+     Repeater {
+         model: root.highlightsModel.highlights
+ 
+@@ -363,6 +364,17 @@ Item {
+                             highlightItem.menuOpen = false
+                         }
+                     }
++
++                    // Show it as a preview in the strip below the tracks
++                    CheckBox {
++                        text: qsTrc("projectscene", "Pin below the tracks")
++                        checked: highlightItem.modelData.pinned
++
++                        onClicked: {
++                            highlightItem.menuOpen = false
++                            root.highlightsModel.setHighlightPinned(highlightItem.modelData.index, !checked)
++                        }
++                    }
+                 }
+             }
+         }
+diff --git a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+index dc3cc6762b20d4192ec1129810cc2a4ee6b04a82..63f6e65f7b25c25591a3b321e071924633b0b5af 100644
+--- a/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
++++ b/src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml
+@@ -113,6 +113,38 @@ Rectangle {
+         }
+     }
+ 
++    // Listening Tree: the highlights pinned from their tab, shown as previews below the tracks
++    PinnedHighlightsModel {
++        id: pinnedHighlightsModel
++    }
++
++    function pinnedTimeText(secs) {
++        const minutes = Math.floor(secs / 60)
++        const seconds = secs - minutes * 60
++        return minutes + ":" + (seconds < 10 ? "0" : "") + seconds.toFixed(1)
++    }
++
++    function highlightColorValue(name) {
++        for (let i = 0; i < root.highlightColors.length; ++i) {
++            if (root.highlightColors[i].name === name) {
++                return root.highlightColors[i].color
++            }
++        }
++        return "#FFD43B"
++    }
++
++    // Selects a pinned section on its track, moves the playhead to its start and scrolls to it
++    function goToPinnedHighlight(itemIndex, item) {
++        pinnedHighlightsModel.select(itemIndex)
++        playCursorController.seekToTimeKeepingView(item.start)
++        timeline.context.showTimeRange(item.start, item.end)
++
++        const trackY = tracksViewState.trackVerticalPosition(item.trackId) + tracksViewState.tracksVerticalOffset
++        tracksViewState.ensureVerticallyVisible(tracksViewState.tracksVerticalOffset, tracksItemsView.height, trackY, tracksViewState.trackHeight(item.trackId))
++
++        content.forceActiveFocus()
++    }
++
+     MouseArea {
+         anchors.fill: parent
+         z: 1000
+@@ -339,6 +371,7 @@ Rectangle {
+         tracksViewState.init()
+         itemsMoveController.init()
+         highlightController.init() // Listening Tree
++        pinnedHighlightsModel.init() // Listening Tree
+         project.init();
+ 
+         //! NOTE Loading tracks, or rather clips, is the most havy operation.
+@@ -1396,6 +1429,196 @@ Rectangle {
+             visible: splitToolController.guidelineVisible
+         }
+ 
++        // Listening Tree: pinned highlights, as small previews in the space below the last track.
++        // When the tracks leave too little room, the strip stays at the bottom of the view, over
++        // the last track. Clicking a preview goes to that section.
++        Rectangle {
++            id: pinnedStrip
++
++            readonly property real tracksBottom: tracksModel.totalTracksHeight - tracksItemsView.contentY
++            readonly property real lowestY: tracksItemsViewArea.height - 14 - height // above the scrollbar
++
++            x: 0
++            y: Math.max(0, Math.min(tracksBottom, lowestY))
++            width: parent.width - (tracksModel.isVerticalRulersVisible ? verticalRulerPanelHeader.width : 0)
++            height: 88
++
++            visible: pinnedHighlightsModel.items.length > 0
++            color: ui.theme.backgroundPrimaryColor
++
++            Rectangle {
++                anchors.top: parent.top
++                anchors.left: parent.left
++                anchors.right: parent.right
++                height: 1
++                color: ui.theme.strokeColor
++            }
++
++            // Clicks between the previews don't reach the tracks; the wheel still does
++            MouseArea {
++                anchors.fill: parent
++                acceptedButtons: Qt.AllButtons
++            }
++
++            ListView {
++                id: pinnedList
++
++                anchors.fill: parent
++                anchors.topMargin: 8
++                anchors.bottomMargin: 8
++                anchors.leftMargin: 4
++                anchors.rightMargin: 4
++
++                orientation: ListView.Horizontal
++                spacing: 8
++                clip: true
++                boundsBehavior: Flickable.StopAtBounds
++
++                model: pinnedHighlightsModel.items
++
++                delegate: Rectangle {
++                    id: pinnedCard
++
++                    required property var modelData
++                    required property int index
++
++                    readonly property color highlightColor: root.highlightColorValue(modelData.color)
++
++                    width: 148
++                    height: pinnedList.height
++                    radius: 4
++
++                    color: ui.theme.backgroundSecondaryColor
++                    border.color: pinnedCardMouseArea.containsMouse ? ui.theme.fontPrimaryColor : pinnedCard.highlightColor
++                    border.width: pinnedCardMouseArea.containsMouse ? 2 : 1
++
++                    Rectangle {
++                        anchors.top: parent.top
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        anchors.margins: 1
++                        height: 4
++                        radius: 3
++                        color: pinnedCard.highlightColor
++                    }
++
++                    Canvas {
++                        id: pinnedWave
++
++                        anchors.top: parent.top
++                        anchors.topMargin: 7
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        anchors.leftMargin: 6
++                        anchors.rightMargin: 6
++                        height: 26
++
++                        property var peaks: pinnedCard.modelData.peaks
++                        property color waveColor: pinnedCard.highlightColor
++
++                        onPeaksChanged: requestPaint()
++                        onWaveColorChanged: requestPaint()
++                        onWidthChanged: requestPaint()
++
++                        onPaint: {
++                            const ctx = getContext("2d")
++                            ctx.reset()
++                            const n = peaks ? peaks.length : 0
++                            if (n === 0) {
++                                return
++                            }
++                            const mid = height / 2
++                            const step = width / n
++                            ctx.fillStyle = waveColor
++                            for (let i = 0; i < n; ++i) {
++                                const h = Math.max(1, peaks[i] * (height - 2))
++                                ctx.fillRect(i * step, mid - h / 2, Math.max(1, step - 1), h)
++                            }
++                        }
++                    }
++
++                    StyledTextLabel {
++                        id: pinnedTitle
++
++                        anchors.top: pinnedWave.bottom
++                        anchors.topMargin: 3
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        anchors.leftMargin: 6
++                        anchors.rightMargin: 6
++
++                        text: pinnedCard.modelData.note !== ""
++                              ? pinnedCard.modelData.note
++                              : root.pinnedTimeText(pinnedCard.modelData.start) + " – " + root.pinnedTimeText(pinnedCard.modelData.end)
++                        horizontalAlignment: Text.AlignLeft
++                        elide: Text.ElideRight
++                    }
++
++                    // With a note as the title, the times go underneath
++                    StyledTextLabel {
++                        anchors.top: pinnedTitle.bottom
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        anchors.leftMargin: 6
++                        anchors.rightMargin: 6
++
++                        visible: pinnedCard.modelData.note !== ""
++                        text: root.pinnedTimeText(pinnedCard.modelData.start) + " – " + root.pinnedTimeText(pinnedCard.modelData.end)
++                        horizontalAlignment: Text.AlignLeft
++                        elide: Text.ElideRight
++                        font.pixelSize: 10
++                        opacity: 0.7
++                    }
++
++                    MouseArea {
++                        id: pinnedCardMouseArea
++
++                        anchors.fill: parent
++                        hoverEnabled: true
++                        cursorShape: Qt.PointingHandCursor
++
++                        onClicked: {
++                            root.goToPinnedHighlight(pinnedCard.index, pinnedCard.modelData)
++                        }
++                    }
++
++                    // Unpin
++                    Rectangle {
++                        anchors.top: parent.top
++                        anchors.right: parent.right
++                        anchors.topMargin: 6
++                        anchors.rightMargin: 4
++                        width: 16
++                        height: 16
++                        radius: 3
++
++                        visible: pinnedCardMouseArea.containsMouse || unpinMouseArea.containsMouse
++                        color: ui.theme.backgroundPrimaryColor
++                        border.color: unpinMouseArea.containsMouse ? ui.theme.fontPrimaryColor : ui.theme.strokeColor
++                        border.width: 1
++
++                        StyledTextLabel {
++                            anchors.centerIn: parent
++                            text: "✕"
++                            font.pixelSize: 10
++                        }
++
++                        MouseArea {
++                            id: unpinMouseArea
++
++                            anchors.fill: parent
++                            hoverEnabled: true
++                            cursorShape: Qt.PointingHandCursor
++
++                            onClicked: {
++                                pinnedHighlightsModel.unpin(pinnedCard.index)
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
+         VerticalRulersPanel {
+             id: verticalRulers
+ 
+diff --git a/src/projectscene/view/timeline/timelinecontext.cpp b/src/projectscene/view/timeline/timelinecontext.cpp
+index 5fd5aee563a096b67d9d88dbd7652df78b06951a..0b337da2237c1d0f5a3bece40622b16ad8322312 100644
+--- a/src/projectscene/view/timeline/timelinecontext.cpp
++++ b/src/projectscene/view/timeline/timelinecontext.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <QWheelEvent>
+ #include <cmath>
++#include <utility>
+ 
+ #include "global/types/number.h"
+ 
+@@ -344,6 +345,26 @@ void TimelineContext::animatedInsureVisible(double posSec)
+     }
+ }
+ 
++void TimelineContext::showTimeRange(double t0, double t1)
++{
++    if (t1 < t0) {
++        std::swap(t0, t1);
++    }
++
++    if (t0 >= m_frameStartTime && t1 <= m_frameEndTime) {
++        return;
++    }
++
++    const double frameTime = m_frameEndTime - m_frameStartTime;
++    const double rangeTime = t1 - t0;
++
++    if (rangeTime < frameTime) {
++        animateToFrameTime(t0 - (frameTime - rangeTime) / 2.0);
++    } else {
++        animateToFrameTime(t0 - frameTime * 0.05);
++    }
++}
++
+ void TimelineContext::animatedCenterOnTime(double secs)
+ {
+     const double frameTime = m_frameEndTime - m_frameStartTime;
+diff --git a/src/projectscene/view/timeline/timelinecontext.h b/src/projectscene/view/timeline/timelinecontext.h
+index 77e209ea1456fd13640fe05154c64853cd3683da..b10701b8df6e84ae5ac3f4813a504ed66dd60852 100644
+--- a/src/projectscene/view/timeline/timelinecontext.h
++++ b/src/projectscene/view/timeline/timelinecontext.h
+@@ -130,6 +130,9 @@ public:
+     void centerOnTime(double secs);
+     Q_INVOKABLE void insureVisible(double posSec);
+     Q_INVOKABLE void animatedInsureVisible(double posSec);
++    //! Listening Tree: scrolls (animated) so [t0, t1] is in view, centred when it fits; nothing
++    //! moves when it is already fully visible. A range wider than the view starts near the left.
++    Q_INVOKABLE void showTimeRange(double t0, double t1);
+     Q_INVOKABLE void startAutoScroll(double posSec);
+     Q_INVOKABLE void stopAutoScroll();
+ 
+diff --git a/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.cpp b/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..070bba78c8a8503276a5df7a5e718d26fe3b1d70
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.cpp
+@@ -0,0 +1,197 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#include "pinnedhighlightsmodel.h"
++
++#include <algorithm>
++#include <cmath>
++#include <vector>
++
++#include <QVariantMap>
++
++#include "framework/global/translation.h"
++
++#include "au3wrap/au3types.h"
++#include "au3wrap/internal/domaccessor.h"
++
++#include "au3-track/Track.h"
++#include "au3-wave-track/WaveChannelUtilities.h"
++#include "au3-wave-track/WaveTrack.h"
++
++#include "projectscene/internal/au3/trackhighlightsattachment.h"
++
++using namespace au::projectscene;
++
++namespace {
++constexpr int PREVIEW_PEAKS = 48;
++
++au::au3::Au3Project* au3ProjectOf(const au::project::IAudacityProjectPtr& project)
++{
++    if (!project) {
++        return nullptr;
++    }
++    return reinterpret_cast<au::au3::Au3Project*>(project->au3ProjectPtr());
++}
++
++//! The loudest level in each of PREVIEW_PEAKS equal slices of [t0, t1], scaled so the loudest
++//! slice is 1 (a quiet take still shows its shape). All 0 for silence or a track without audio.
++QVariantList previewPeaks(const au::au3::Au3Track* track, double t0, double t1)
++{
++    std::vector<float> levels(PREVIEW_PEAKS, 0.0f);
++
++    const auto* waveTrack = dynamic_cast<const au::au3::Au3WaveTrack*>(track);
++    if (waveTrack && t1 > t0) {
++        const double step = (t1 - t0) / PREVIEW_PEAKS;
++        for (int i = 0; i < PREVIEW_PEAKS; ++i) {
++            const double a = t0 + step * i;
++            const double b = (i == PREVIEW_PEAKS - 1) ? t1 : a + step;
++            float level = 0.0f;
++            for (const auto pChannel : waveTrack->Channels()) {
++                const auto [minValue, maxValue] = WaveChannelUtilities::GetMinMax(*pChannel, a, b, false);
++                if (!(minValue <= maxValue) || !std::isfinite(minValue) || !std::isfinite(maxValue)) {
++                    continue; // no samples in this slice
++                }
++                level = std::max({ level, std::fabs(minValue), std::fabs(maxValue) });
++            }
++            levels[i] = level;
++        }
++    }
++
++    const float loudest = *std::max_element(levels.begin(), levels.end());
++
++    QVariantList peaks;
++    peaks.reserve(PREVIEW_PEAKS);
++    for (float level : levels) {
++        peaks << (loudest > 1e-5f ? static_cast<double>(level / loudest) : 0.0);
++    }
++    return peaks;
++}
++}
++
++PinnedHighlightsModel::PinnedHighlightsModel(QObject* parent)
++    : QObject(parent), muse::Contextable(muse::iocCtxForQmlObject(this))
++{
++}
++
++void PinnedHighlightsModel::init()
++{
++    globalContext()->currentProjectChanged().onNotify(this, [this]() {
++        init();
++    }, muse::async::Asyncable::Mode::SetReplace);
++
++    if (projectHistory()) {
++        projectHistory()->historyChanged().onReceive(this, [this](const trackedit::HistoryEvent&) {
++            reload();
++        }, muse::async::Asyncable::Mode::SetReplace);
++    }
++
++    reload();
++}
++
++QVariantList PinnedHighlightsModel::items() const
++{
++    return m_items;
++}
++
++void PinnedHighlightsModel::reload()
++{
++    struct Entry {
++        double start = 0.0;
++        int trackOrder = 0;
++        QVariantMap item;
++    };
++    std::vector<Entry> entries;
++
++    if (au3::Au3Project* au3Project = au3ProjectOf(globalContext()->currentProject())) {
++        int trackOrder = 0;
++        for (const au3::Au3Track* track : au3::Au3TrackList::Get(*au3Project).Any<const au3::Au3Track>()) {
++            const std::vector<au3::TrackHighlight>& highlights = au3::TrackHighlightsAttachment::Get(track).highlights();
++            for (size_t i = 0; i < highlights.size(); ++i) {
++                const au3::TrackHighlight& h = highlights[i];
++                if (!h.pinned) {
++                    continue;
++                }
++
++                QVariantMap item;
++                item["trackId"] = QVariant::fromValue(static_cast<trackedit::TrackId>(track->GetId()));
++                item["index"] = static_cast<int>(i);
++                item["start"] = h.start;
++                item["end"] = h.end;
++                item["color"] = QString::fromStdString(h.color);
++                item["note"] = QString::fromStdString(h.note);
++                item["peaks"] = previewPeaks(track, h.start, h.end);
++
++                entries.push_back({ h.start, trackOrder, item });
++            }
++            ++trackOrder;
++        }
++    }
++
++    std::stable_sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
++        if (a.start != b.start) {
++            return a.start < b.start;
++        }
++        return a.trackOrder < b.trackOrder;
++    });
++
++    QVariantList list;
++    for (const Entry& entry : entries) {
++        list << entry.item;
++    }
++
++    if (list == m_items) {
++        return;
++    }
++
++    m_items = list;
++    emit itemsChanged();
++}
++
++void PinnedHighlightsModel::select(int item)
++{
++    if (item < 0 || item >= m_items.size()) {
++        return;
++    }
++
++    const QVariantMap entry = m_items.at(item).toMap();
++    const trackedit::TrackId trackId = entry.value("trackId").toLongLong();
++
++    selectionController()->resetSelectedClips();
++    selectionController()->resetSelectedLabels();
++    selectionController()->setSelectedTracks({ trackId }, true);
++    selectionController()->setDataSelectedStartTime(entry.value("start").toDouble(), true);
++    selectionController()->setDataSelectedEndTime(entry.value("end").toDouble(), true);
++}
++
++void PinnedHighlightsModel::unpin(int item)
++{
++    if (item < 0 || item >= m_items.size()) {
++        return;
++    }
++
++    const QVariantMap entry = m_items.at(item).toMap();
++
++    au3::Au3Project* au3Project = au3ProjectOf(globalContext()->currentProject());
++    if (!au3Project) {
++        return;
++    }
++
++    au3::Au3Track* track = au3::DomAccessor::findTrack(*au3Project, au3::Au3TrackId(entry.value("trackId").toLongLong()));
++    if (!track) {
++        return;
++    }
++
++    au3::TrackHighlightsAttachment& attachment = au3::TrackHighlightsAttachment::Get(track);
++    std::vector<au3::TrackHighlight> highlights = attachment.highlights();
++    const int index = entry.value("index").toInt();
++    if (index < 0 || index >= static_cast<int>(highlights.size()) || !highlights[index].pinned) {
++        return;
++    }
++
++    highlights[index].pinned = false;
++    attachment.setHighlights(highlights);
++
++    projectHistory()->pushHistoryState(muse::trc("projectscene", "Unpinned highlight"),
++                                       muse::trc("projectscene", "Unpin highlight"));
++    reload();
++}
+diff --git a/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.h b/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8365896112a5459046328c72de4c4848b64a4ad5
+--- /dev/null
++++ b/src/projectscene/view/tracksitemsview/pinnedhighlightsmodel.h
+@@ -0,0 +1,51 @@
++/*
++ * Audacity: A Digital Audio Editor
++ */
++#pragma once
++
++#include <QObject>
++#include <QVariant>
++#include <QVariantList>
++
++#include "framework/global/async/asyncable.h"
++#include "framework/global/modularity/ioc.h"
++
++#include "context/iglobalcontext.h"
++#include "trackedit/iprojecthistory.h"
++#include "trackedit/iselectioncontroller.h"
++
++namespace au::projectscene {
++//! Listening Tree: the pinned highlights of every track, for the strip of previews below the
++//! tracks. Each entry of `items` is { trackId, index, start, end, color, note, peaks }, in time
++//! order; `peaks` is a short list of levels (0–1, scaled to the section's own loudest point)
++//! for drawing a small waveform.
++class PinnedHighlightsModel : public QObject, public muse::async::Asyncable, public muse::Contextable
++{
++    Q_OBJECT
++
++    Q_PROPERTY(QVariantList items READ items NOTIFY itemsChanged FINAL)
++
++    muse::ContextInject<context::IGlobalContext> globalContext{ this };
++    muse::ContextInject<trackedit::IProjectHistory> projectHistory{ this };
++    muse::ContextInject<trackedit::ISelectionController> selectionController{ this };
++
++public:
++    explicit PinnedHighlightsModel(QObject* parent = nullptr);
++
++    Q_INVOKABLE void init();
++
++    QVariantList items() const;
++
++    //! Selects the pinned section: its time range on its track only.
++    Q_INVOKABLE void select(int item);
++    Q_INVOKABLE void unpin(int item);
++
++signals:
++    void itemsChanged();
++
++private:
++    void reload();
++
++    QVariantList m_items;
++};
++}
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+index 716c5d7235d39b9aa2e6564335470c7e1c943d21..e404fb5082e75d984217e9204be3fd52d6500bc7 100644
+--- a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.cpp
+@@ -90,6 +90,7 @@ void TrackHighlightsModel::reload()
+             item["end"] = highlights[i].end;
+             item["color"] = QString::fromStdString(highlights[i].color);
+             item["note"] = QString::fromStdString(highlights[i].note);
++            item["pinned"] = highlights[i].pinned;
+             item["index"] = static_cast<int>(i);
+             list << item;
+         }
+@@ -145,6 +146,31 @@ void TrackHighlightsModel::setHighlightNote(int index, const QString& note)
+     reload();
+ }
+ 
++void TrackHighlightsModel::setHighlightPinned(int index, bool pinned)
++{
++    au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
++    if (!attachment || index < 0 || index >= static_cast<int>(attachment->highlights().size())) {
++        return;
++    }
++
++    std::vector<au3::TrackHighlight> highlights = attachment->highlights();
++    if (highlights[index].pinned == pinned) {
++        return;
++    }
++
++    highlights[index].pinned = pinned;
++    attachment->setHighlights(highlights);
++
++    if (pinned) {
++        projectHistory()->pushHistoryState(muse::trc("projectscene", "Pinned highlight"),
++                                           muse::trc("projectscene", "Pin highlight"));
++    } else {
++        projectHistory()->pushHistoryState(muse::trc("projectscene", "Unpinned highlight"),
++                                           muse::trc("projectscene", "Unpin highlight"));
++    }
++    reload();
++}
++
+ void TrackHighlightsModel::removeHighlight(int index)
+ {
+     au3::TrackHighlightsAttachment* attachment = findHighlights(globalContext()->currentProject(), m_trackId);
+diff --git a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+index aaddc3742a8e2e1f5c2ed1ec16feb23b47d456b3..dc6adae1faca7e81ad9f0c4ae331e9c61a9cdbbb 100644
+--- a/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
++++ b/src/projectscene/view/tracksitemsview/trackhighlightsmodel.h
+@@ -17,7 +17,7 @@
+ 
+ namespace au::projectscene {
+ //! Listening Tree: the coloured highlights of one track, for the track view. Each entry of
+-//! `highlights` is { start, end, color, note, index } (times in seconds).
++//! `highlights` is { start, end, color, note, pinned, index } (times in seconds).
+ class TrackHighlightsModel : public QObject, public muse::async::Asyncable, public muse::Contextable
+ {
+     Q_OBJECT
+@@ -40,6 +40,7 @@ public:
+ 
+     Q_INVOKABLE void setHighlightColor(int index, const QString& color);
+     Q_INVOKABLE void setHighlightNote(int index, const QString& note);
++    Q_INVOKABLE void setHighlightPinned(int index, bool pinned);
+     Q_INVOKABLE void removeHighlight(int index);
+ 
+ signals:
